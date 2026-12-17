@@ -16,7 +16,37 @@ use soroban_sdk::contracterror;
 /// | Accounting | 11–14, 22 | Group D | Accrual, claim, and balance states |
 /// | Arithmetic / Limits | 15–18, 23–24, 26 | Group E | Arithmetic guards, batch bounds, and re-entrancy |
 ///
-/// Discriminants are part of the public ABI.
+/// # ABI contract
+///
+/// Discriminants are part of the public ABI and MUST NOT be renumbered or
+/// reused. New variants must be appended with the next unused discriminant.
+///
+/// # Invariants
+///
+/// * Every variant maps to exactly one group via [`FeeError::group`].
+/// * Every variant has a non-empty canonical message via [`FeeError::message`].
+/// * Errors are returned, never panicked, for all caller-reachable failure
+///   modes; a panic indicates an internal bug, not a user error.
+///
+/// # Authorization assumptions
+///
+/// Authorization variants (`Unauthorized`, `CallerNotAuthorized`,
+/// `UnauthorizedRole`, `NoPendingAdmin`, `InvalidNewAdmin`, `InvalidRoleAddress`)
+/// are only returned after the contract has verified the caller's identity via
+/// `require_auth`; they never leak whether an unrelated account exists.
+///
+/// # Usage example
+///
+/// ```ignore
+/// // Integrator sequence: initialize, then accrue and claim fees.
+/// // 1. init(admin, token, bps) -> Err(AlreadyInitialized) on re-init.
+/// // 2. accrue(stream_id, amount) -> Err(InvalidStreamId | InvalidAmount |
+/// //    CallerNotAuthorized | ContractPaused | ReentrancyGuard).
+/// // 3. claim(stream_id, amount) -> Err(ZeroFeeAccrual |
+/// //    InsufficientAccruedFees | FeeRecordNotFound | FeeAlreadySettled).
+/// // Branch on `err.group()` for coarse handling, or match the variant for
+/// // precise recovery; `err.message()` yields a stable human-readable string.
+/// ```
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -109,6 +139,28 @@ pub enum FeeError {
 
 impl FeeError {
     /// Canonical human-readable message for each error variant.
+    ///
+    /// # Parameters
+    ///
+    /// * `self` — the error variant to describe. Takes `self` by value because
+    ///   [`FeeError`] is `Copy`.
+    ///
+    /// # Returns
+    ///
+    /// A `'static` string suitable for logs, RPC error payloads, and UI display.
+    /// The text is stable across releases and never empty.
+    ///
+    /// # Errors
+    ///
+    /// This function is total: it cannot fail and never panics. Every variant
+    /// is matched exhaustively, so adding a variant without a message is a
+    /// compile-time error.
+    ///
+    /// # Security / authorization
+    ///
+    /// Messages are intentionally generic and MUST NOT embed caller addresses,
+    /// balances, or other sensitive state; they are safe to surface to any
+    /// client regardless of authorization.
     pub const fn message(self) -> &'static str {
         match self {
             FeeError::NotInitialized => "contract has not been initialized",
@@ -154,34 +206,63 @@ impl FeeError {
         }
     }
 
-    /// Return the discriminant group letter for coarse client-side branching.
-    pub const fn group(self) -> char {
+    /// Coarse semantic group for this error, used by clients to branch on
+    /// failure domains without matching every discriminant.
+    ///
+    /// # Parameters
+    ///
+    /// * `self` — the error variant to classify. Takes `self` by value because
+    ///   [`FeeError`] is `Copy`.
+    ///
+    /// # Returns
+    ///
+    /// A `'static` group label, one of:
+    ///
+    /// * `"initialization"` — Group A (lifecycle: `NotInitialized`,
+    ///   `AlreadyInitialized`).
+    /// * `"authorization"` — Group B (caller identity and role permissions).
+    /// * `"validation"` — Group C (fee configuration and parameter bounds).
+    /// * `"accounting"` — Group D (accrual, claim, and balance states).
+    /// * `"arithmetic"` — Group E (arithmetic guards, batch bounds, and
+    ///   re-entrancy).
+    ///
+    /// # Errors
+    ///
+    /// This function is total: it cannot fail and never panics. The match is
+    /// exhaustive, so every variant is guaranteed to map to exactly one group.
+    ///
+    /// # Security / authorization
+    ///
+    /// Group labels carry no sensitive data and are safe to expose to any
+    /// client. They are stable identifiers and should be compared as strings,
+    /// not parsed.
+    pub const fn group(self) -> &'static str {
         match self {
-            FeeError::NotInitialized | FeeError::AlreadyInitialized => 'A',
+            FeeError::NotInitialized | FeeError::AlreadyInitialized => "initialization",
             FeeError::Unauthorized
             | FeeError::CallerNotAuthorized
             | FeeError::NoPendingAdmin
             | FeeError::InvalidNewAdmin
-            | FeeError::UnauthorizedRole => 'B',
+            | FeeError::UnauthorizedRole
+            | FeeError::InvalidRoleAddress => "authorization",
             FeeError::InvalidBpsRate
             | FeeError::InvalidFeeRecipient
             | FeeError::InvalidStreamId
             | FeeError::InvalidTokenAddress
-            | FeeError::InvalidRoleAddress
-            | FeeError::InvalidAmount => 'C',
+            | FeeError::ContractPaused
+            | FeeError::ContractNotPaused
+            | FeeError::InvalidAmount => "validation",
             FeeError::ZeroFeeAccrual
             | FeeError::InsufficientAccruedFees
             | FeeError::FeeRecordNotFound
-            | FeeError::FeeAlreadySettled
-            | FeeError::ContractPaused
-            | FeeError::ContractNotPaused => 'D',
+            | FeeError::FeeAlreadySettled => "accounting",
             FeeError::ArithmeticOverflow
             | FeeError::EmptyBatch
             | FeeError::BatchTooLarge
             | FeeError::InvariantViolation
             | FeeError::DuplicateStreamId
             | FeeError::LengthMismatch
-            | FeeError::ReentrancyGuard => 'E',
+            | FeeError::ReentrancyGuard => "arithmetic",
         }
     }
 }

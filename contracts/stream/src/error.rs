@@ -162,6 +162,12 @@ pub enum Error {
     /// event (~512 bytes), so a larger batch would exceed event memory limits
     /// on heavy token contracts. Chunk the ids client-side.
     BatchSizeExceeded = 34,
+
+    // --- Withdrawal math ---
+    /// A proportional split (`split_proportional`) could not be computed for
+    /// the given `(total, num, den)` inputs, e.g. `den == 0` or the scaled
+    /// product overflowed. Replaces the raw `panic!` in `withdrawal_math`.
+    SplitProportionalFailed = 35,
 }
 
 impl Error {

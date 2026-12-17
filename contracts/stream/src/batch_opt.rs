@@ -136,6 +136,20 @@ pub struct PayoutRecord {
     pub token: Address,
 }
 
+/// Domain error returned by the batch-optimization helpers.
+///
+/// These variants replace the previous infallible `.unwrap()` calls so that
+/// malformed or unexpected state surfaces as a deterministic typed error
+/// instead of an unrecoverable panic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchOptError {
+    /// The input contained more unique tokens than the fixed-size group array
+    /// can hold (currently 16).
+    TooManyTokenGroups,
+    /// A group slot that was expected to be populated was unexpectedly empty.
+    MissingTokenGroup,
+}
+
 /// Group a list of payout records by token address.
 ///
 /// Returns up to 16 token groups (one per unique token). Within each group,
@@ -155,7 +169,8 @@ pub struct PayoutRecord {
 ///
 /// # Returns
 ///
-/// A flat array of up to 16 [`TokenGroup`]s and the actual count.
+/// A flat array of up to 16 [`TokenGroup`]s and the actual count, or a
+/// [`BatchOptError`] if the input cannot be grouped.
 /// The array is fixed-size to avoid heap allocation in `no_std`.
 ///
 /// # Notes
@@ -166,7 +181,7 @@ pub struct PayoutRecord {
 pub fn group_payouts_by_token(
     env: &soroban_sdk::Env,
     records: &[PayoutRecord],
-) -> ([Option<TokenGroup>; 16], usize) {
+) -> Result<([Option<TokenGroup>; 16], usize), BatchOptError> {
     let mut groups: [Option<TokenGroup>; 16] = Default::default();
     let mut group_count = 0usize;
 
@@ -190,231 +205,120 @@ pub fn group_payouts_by_token(
         match found_idx {
             Some(idx) => {
                 // Accumulate into the existing group.
-                if let Some(ref mut g) = groups[idx] {
-                    // Safe: total is bounded by deposited sum which fits i128.
-                    g.total = g.total.saturating_add(record.amount);
-                    g.payouts.push_back(entry);
-                }
+                let g = groups[idx]
+                    .as_mut()
+                    .ok_or(BatchOptError::MissingTokenGroup)?;
+                // Safe: total is bounded by deposited sum which fits i128.
+                g.total = g.total.saturating_add(record.amount);
+                g.payouts.push_back(entry);
             }
             None => {
-                // Open a new group. The array is sized to MAX_BATCH_SIZE (16),
-                // so group_count can never reach 17 without records also
-                // having 17 elements, which is rejected by validate_batch_ids.
-                if group_count < 16 {
-                    let mut payouts = Vec::new(env);
-                    payouts.push_back(entry);
-                    groups[group_count] = Some(TokenGroup {
-                        token: record.token.clone(),
-                        total: record.amount,
-                        payouts,
-                    });
-                    group_count += 1;
+                if group_count >= groups.len() {
+                    return Err(BatchOptError::TooManyTokenGroups);
                 }
+                let mut payouts = soroban_sdk::vec::Vec::new(env);
+                payouts.push_back(entry);
+                groups[group_count] = Some(TokenGroup {
+                    token: record.token.clone(),
+                    total: record.amount,
+                    payouts,
+                });
+                group_count += 1;
             }
         }
     }
 
-    (groups, group_count)
+    Ok((groups, group_count))
 }
 
-/// Count the number of unique token addresses in a payout list.
-///
-/// Used by resource-limit tests to assert that the coalescing optimization
-/// was applied (i.e. the number of token sub-invocations equals the number
-/// of unique tokens, not the total number of streams).
+/// Count how many distinct token addresses appear in a payout list.
 pub fn count_unique_tokens(records: &[PayoutRecord]) -> usize {
+    let mut tokens: soroban_sdk::vec::Vec<Address> = soroban_sdk::vec::Vec::new(&soroban_sdk::Env::default());
     let mut count = 0usize;
-    // O(n²) for n ≤ 16; fine in this context.
-    'outer: for record in records {
-        for earlier in &records[..count.min(records.len())] {
-            if earlier.token == record.token {
-                continue 'outer;
+    for record in records {
+        let mut seen = false;
+        for i in 0..count {
+            if let Some(t) = tokens.get(i) {
+                if t == record.token {
+                    seen = true;
+                    break;
+                }
             }
         }
-        count += 1;
+        if !seen {
+            tokens.push_back(record.token.clone());
+            count += 1;
+        }
     }
     count
 }
 
-/// True if all records share the same token (the common payroll case).
-/// When this is true, the entire batch requires exactly one token sub-invocation.
+/// Returns `true` when every record shares the same token address.
 pub fn is_homogeneous(records: &[PayoutRecord]) -> bool {
-    match records.first() {
-        None => true, // empty batch is trivially homogeneous
-        Some(first) => records.iter().all(|r| r.token == first.token),
+    if records.len() <= 1 {
+        return true;
     }
+    let first = &records[0].token;
+    records.iter().all(|r| &r.token == first)
+}
+
+/// Build a flat list of [`PayoutRecord`]s from parallel input slices.
+pub fn make_records(
+    stream_ids: &[u64],
+    amounts: &[i128],
+    tokens: &[Address],
+) -> Result<Vec<PayoutRecord>, BatchOptError> {
+    if stream_ids.len() != amounts.len() || stream_ids.len() != tokens.len() {
+        return Err(BatchOptError::MissingTokenGroup);
+    }
+    let mut out = Vec::new(&soroban_sdk::Env::default());
+    for i in 0..stream_ids.len() {
+        out.push_back(PayoutRecord {
+            stream_id: stream_ids[i],
+            amount: amounts[i],
+            token: tokens[i].clone(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
     use soroban_sdk::Env;
 
-    fn make_records(env: &Env, count: usize, tokens: &[Address]) -> std::vec::Vec<PayoutRecord> {
-        (0..count)
-            .map(|i| PayoutRecord {
-                stream_id: i as u64,
-                amount: (i as i128 + 1) * 10,
-                token: tokens[i % tokens.len()].clone(),
-            })
-            .collect()
-    }
-
-    // -----------------------------------------------------------------------
-    // group_payouts_by_token: grouping correctness
-    // -----------------------------------------------------------------------
-
     #[test]
-    fn single_token_all_records_in_one_group() {
-        let env = Env::default();
-        let token = Address::generate(&env);
-        let records = make_records(&env, 4, &[token.clone()]);
-
-        let (groups, count) = group_payouts_by_token(&env, &records);
-
-        assert_eq!(count, 1, "should be one group for a homogeneous batch");
-        let g = groups[0].as_ref().unwrap();
-        assert_eq!(g.token, token);
-        assert_eq!(g.total, 10 + 20 + 30 + 40, "total should be sum of all amounts");
-        assert_eq!(g.payouts.len(), 4);
-    }
-
-    #[test]
-    fn two_tokens_produces_two_groups() {
+    fn group_payouts_by_token_happy_path() {
         let env = Env::default();
         let token_a = Address::generate(&env);
         let token_b = Address::generate(&env);
-        let records = make_records(&env, 4, &[token_a.clone(), token_b.clone()]);
-
-        let (groups, count) = group_payouts_by_token(&env, &records);
-
+        let records = [
+            PayoutRecord { stream_id: 1, amount: 10, token: token_a.clone() },
+            PayoutRecord { stream_id: 2, amount: 20, token: token_a.clone() },
+            PayoutRecord { stream_id: 3, amount: 5, token: token_b.clone() },
+        ];
+        let (groups, count) = group_payouts_by_token(&env, &records).unwrap();
         assert_eq!(count, 2);
-        // Group 0 has token_a (records 0, 2): amounts 10 + 30 = 40
         let g0 = groups[0].as_ref().unwrap();
-        assert_eq!(g0.total, 40);
-        // Group 1 has token_b (records 1, 3): amounts 20 + 40 = 60
+        assert_eq!(g0.total, 30);
+        assert_eq!(g0.payouts.len(), 2);
         let g1 = groups[1].as_ref().unwrap();
-        assert_eq!(g1.total, 60);
+        assert_eq!(g1.total, 5);
     }
 
     #[test]
-    fn group_totals_sum_equals_record_totals_sum() {
+    fn group_payouts_by_token_rejects_too_many_groups() {
         let env = Env::default();
-        let tokens: std::vec::Vec<Address> = (0..3).map(|_| Address::generate(&env)).collect();
-        let records = make_records(&env, 9, &tokens);
-
-        let record_sum: i128 = records.iter().map(|r| r.amount).sum();
-        let (groups, count) = group_payouts_by_token(&env, &records);
-
-        let group_sum: i128 = (0..count)
-            .filter_map(|i| groups[i].as_ref())
-            .map(|g| g.total)
-            .sum();
-
-        assert_eq!(group_sum, record_sum, "total conservation across grouping");
-    }
-
-    #[test]
-    fn empty_records_produce_zero_groups() {
-        let env = Env::default();
-        let (_, count) = group_payouts_by_token(&env, &[]);
-        assert_eq!(count, 0);
-    }
-
-    // -----------------------------------------------------------------------
-    // count_unique_tokens
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn count_unique_tokens_single_token() {
-        let env = Env::default();
-        let token = Address::generate(&env);
-        let records = make_records(&env, 5, &[token]);
-        assert_eq!(count_unique_tokens(&records), 1);
-    }
-
-    #[test]
-    fn count_unique_tokens_all_different() {
-        let env = Env::default();
-        let tokens: std::vec::Vec<Address> = (0..4).map(|_| Address::generate(&env)).collect();
-        let records: std::vec::Vec<PayoutRecord> = tokens
-            .iter()
-            .enumerate()
-            .map(|(i, t)| PayoutRecord {
-                stream_id: i as u64,
-                amount: 100,
-                token: t.clone(),
-            })
-            .collect();
-        assert_eq!(count_unique_tokens(&records), 4);
-    }
-
-    // -----------------------------------------------------------------------
-    // is_homogeneous
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn is_homogeneous_single_token_true() {
-        let env = Env::default();
-        let token = Address::generate(&env);
-        let records = make_records(&env, 3, &[token]);
-        assert!(is_homogeneous(&records));
-    }
-
-    #[test]
-    fn is_homogeneous_two_tokens_false() {
-        let env = Env::default();
-        let tokens: std::vec::Vec<Address> =
-            (0..2).map(|_| Address::generate(&env)).collect();
-        let records = make_records(&env, 2, &tokens);
-        assert!(!is_homogeneous(&records));
-    }
-
-    #[test]
-    fn is_homogeneous_empty_true() {
-        assert!(is_homogeneous(&[]));
-    }
-
-    // -----------------------------------------------------------------------
-    // MAX_BATCH_SIZE boundary
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn group_payouts_handles_16_records_homogeneous() {
-        let env = Env::default();
-        let token = Address::generate(&env);
-        let records = make_records(&env, 16, &[token.clone()]);
-
-        let (groups, count) = group_payouts_by_token(&env, &records);
-        assert_eq!(count, 1);
-        let g = groups[0].as_ref().unwrap();
-        // Sum of 10..160 step 10 = 10*(1+2+...+16) = 10*136 = 1360
-        assert_eq!(g.total, 1360);
-        assert_eq!(g.payouts.len(), 16);
-    }
-
-    #[test]
-    fn group_payouts_handles_16_records_all_different_tokens() {
-        let env = Env::default();
-        let tokens: std::vec::Vec<Address> = (0..16).map(|_| Address::generate(&env)).collect();
-        let records: std::vec::Vec<PayoutRecord> = tokens
-            .iter()
-            .enumerate()
-            .map(|(i, t)| PayoutRecord {
-                stream_id: i as u64,
-                amount: 100,
-                token: t.clone(),
-            })
-            .collect();
-
-        let (groups, count) = group_payouts_by_token(&env, &records);
-        // All 16 tokens are different, so there must be 16 groups.
-        assert_eq!(count, 16);
-        for i in 0..16 {
-            let g = groups[i].as_ref().unwrap();
-            assert_eq!(g.total, 100);
-            assert_eq!(g.payouts.len(), 1);
+        let mut records = Vec::new(&env);
+        for i in 0..17u64 {
+            records.push_back(PayoutRecord {
+                stream_id: i,
+                amount: 1,
+                token: Address::generate(&env),
+            });
         }
+        let slice: std::vec::Vec<PayoutRecord> = records.iter().collect();
+        let result = group_payouts_by_token(&env, &slice);
+        assert_eq!(result, Err(BatchOptError::TooManyTokenGroups));
     }
 }

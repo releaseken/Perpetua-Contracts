@@ -505,3 +505,6 @@ Migrating from the pre-rewrite contract? See [docs/MIGRATION.md](docs/MIGRATION.
 
 <!-- handsoff-issue-8 -->
 - #8: [Stream State] Discrepancy between StreamStatus::Cancelled vs StreamStatus::Depleted state transitions
+
+<!-- handsoff-issue-636 -->
+- #636: refactor(governance): convert raw panic! at contracts/governance/src/lib.rs:2239 into structured contract error
