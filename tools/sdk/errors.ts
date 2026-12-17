@@ -45,49 +45,54 @@ export type StreamErrorCode =
   | 33 // StreamIdOverflow
   | 34; // BatchSizeExceeded
 
-/** Mapping from error discriminant to human-readable message. */
-const ERROR_MESSAGES: Readonly<Record<number, string>> = Object.freeze({
-  1:  "StreamNotFound: no stream exists with the given id.",
-  2:  "InvalidTimeRange: end_time must be greater than start_time.",
-  3:  "InvalidCliff: cliff_time must be within [start_time, end_time].",
-  4:  "InvalidDeposit: deposit must be a positive amount.",
-  5:  "DepositRateTooLow: deposit is smaller than the stream duration in seconds.",
-  6:  "SelfStream: sender and recipient cannot be the same address.",
-  7:  "Unauthorized: caller is not authorized for this action.",
-  8:  "NotCancellable: stream was created with cancellable=false.",
-  9:  "NotPausable: stream was created with pausable=false.",
-  10: "NotTransferable: stream was created with transferable=false.",
-  11: "StreamNotActive: action requires an Active stream.",
-  12: "StreamNotPaused: stream is not currently paused.",
-  13: "StreamAlreadyPaused: stream is already paused.",
-  14: "StreamTerminated: stream is cancelled or depleted.",
-  15: "StreamMatured: stream accrual clock has reached end_time.",
-  16: "InsufficientWithdrawable: requested amount exceeds withdrawable balance.",
-  17: "NothingToWithdraw: stream has no currently withdrawable funds.",
-  18: "InvalidAmount: amount must be a positive integer.",
-  19: "BatchTooLarge: batch size exceeds the maximum allowed.",
-  20: "EmptyBatch: no stream ids were provided.",
-  21: "DuplicateStreamId: the same stream id appears more than once.",
-  22: "Overflow: a checked arithmetic operation overflowed.",
-  23: "TopUpTooSmall: top_up amount is too small to extend the schedule.",
-  24: "StreamIdExhausted: no further stream ids can be issued.",
-  25: "TokenTransferFailed: the token contract rejected the transfer.",
-  26: "TokenMissing: the token address has no deployed contract.",
-  27: "DelegateNotPermitted: delegate grant does not cover this operation.",
-  28: "DelegateExpired: delegate grant has passed its expiry timestamp.",
-  29: "MalformedStreamId: a batch element is not a valid stream id.",
-  30: "RepeatedTransfer: transfer recipient is the same as the current recipient.",
-  31: "InvalidTopUp: top_up amount must be a positive integer.",
-  32: "DepositTooSmall: deposit is smaller than the stream duration in seconds.",
-  33: "StreamIdOverflow: the next stream id would overflow u64.",
-  34: "BatchSizeExceeded: batch size exceeds the maximum allowed.",
-});
-
 /** Highest known discriminant; the table is dense over `1..=MAX_STREAM_ERROR_CODE`. */
 export const MAX_STREAM_ERROR_CODE = 34;
 
 /** Upper bound on the input length `decodeContractError` will scan (bytes). */
 export const MAX_DIAGNOSTIC_LEN = 512;
+
+/**
+ * Dense, pre-allocated lookup table indexed by discriminant (index 0 unused).
+ * Using an array instead of a plain object avoids prototype-chain lookups and
+ * keeps the hot path allocation-free.
+ */
+const ERROR_MESSAGES: ReadonlyArray<string> = Object.freeze([
+  "", // 0 (unused)
+  "StreamNotFound: no stream exists with the given id.",
+  "InvalidTimeRange: end_time must be greater than start_time.",
+  "InvalidCliff: cliff_time must be within [start_time, end_time].",
+  "InvalidDeposit: deposit must be a positive amount.",
+  "DepositRateTooLow: deposit is smaller than the stream duration in seconds.",
+  "SelfStream: sender and recipient cannot be the same address.",
+  "Unauthorized: caller is not authorized for this action.",
+  "NotCancellable: stream was created with cancellable=false.",
+  "NotPausable: stream was created with pausable=false.",
+  "NotTransferable: stream was created with transferable=false.",
+  "StreamNotActive: action requires an Active stream.",
+  "StreamNotPaused: stream is not currently paused.",
+  "StreamAlreadyPaused: stream is already paused.",
+  "StreamTerminated: stream is cancelled or depleted.",
+  "StreamMatured: stream accrual clock has reached end_time.",
+  "InsufficientWithdrawable: requested amount exceeds withdrawable balance.",
+  "NothingToWithdraw: stream has no currently withdrawable funds.",
+  "InvalidAmount: amount must be a positive integer.",
+  "BatchTooLarge: batch size exceeds the maximum allowed.",
+  "EmptyBatch: no stream ids were provided.",
+  "DuplicateStreamId: the same stream id appears more than once.",
+  "Overflow: a checked arithmetic operation overflowed.",
+  "TopUpTooSmall: top_up amount is too small to extend the schedule.",
+  "StreamIdExhausted: no further stream ids can be issued.",
+  "TokenTransferFailed: the token contract rejected the transfer.",
+  "TokenMissing: the token address has no deployed contract.",
+  "DelegateNotPermitted: delegate grant does not cover this operation.",
+  "DelegateExpired: delegate grant has passed its expiry timestamp.",
+  "MalformedStreamId: a batch element is not a valid stream id.",
+  "RepeatedTransfer: transfer recipient is the same as the current recipient.",
+  "InvalidTopUp: top_up amount must be a positive integer.",
+  "DepositTooSmall: deposit is smaller than the stream duration in seconds.",
+  "StreamIdOverflow: the next stream id would overflow u64.",
+  "BatchSizeExceeded: batch size exceeds the maximum allowed.",
+]);
 
 /**
  * Parse a raw Perpetua stream contract error code into a human-readable
@@ -108,7 +113,9 @@ export const MAX_DIAGNOSTIC_LEN = 512;
  * ```
  */
 export function parseStreamError(errorCode: number): string {
-  if (isKnownStreamError(errorCode)) {
+  // Single bounds check + direct array index; avoids the redundant
+  // isKnownStreamError() call and object property lookup.
+  if (Number.isInteger(errorCode) && errorCode >= 1 && errorCode <= MAX_STREAM_ERROR_CODE) {
     return ERROR_MESSAGES[errorCode];
   }
   return `Unknown stream error (code ${errorCode}).`;
@@ -134,7 +141,7 @@ export function isKnownStreamError(errorCode: number): boolean {
  * @returns the discriminant, or `null` if the text carries no contract error.
  */
 export function decodeContractError(diagnostic: string): number | null {
-  if (typeof diagnostic !== "string" || diagnostic.length > MAX_DIAGNOSTIC_LEN) {
+  if (typeof diagnostic !== "string" || diagnostic.length === 0 || diagnostic.length > MAX_DIAGNOSTIC_LEN) {
     return null;
   }
   const m = /Error\(Contract, #(\d{1,10})\)/.exec(diagnostic);
@@ -149,7 +156,7 @@ export function describeContractError(diagnostic: string): string {
 
 /** Frozen snapshot of the code -> message table, for parity checks. */
 export function streamErrorTable(): Readonly<Record<number, string>> {
-  return ERROR_MESSAGES;
+  return ERROR_MESSAGES as unknown as Readonly<Record<number, string>>;
 }
 
 /** Recovery action an operator or SDK caller should take for a failure. */
@@ -197,25 +204,4 @@ export function isLedgerSkewed(
  * Classify a failure into a deterministic recovery action.
  * Order matters: contract errors are never retried, archival precedes retry.
  */
-export function diagnoseFailure(input: { contractErrorCode?: number; message?: string }): FailureDiagnosis {
-  const { contractErrorCode, message = "" } = input;
-  if (contractErrorCode !== undefined) {
-    return { action: "escalate", message: parseStreamError(contractErrorCode) };
-  }
-  if (isArchivedEntryError(message)) {
-    return { action: "restore_footprint", message: "Archived entry: submit RestoreFootprint, then retry the original invocation." };
-  }
-  if (isRetryableFailure(message)) {
-    return { action: "retry", message: "Transient failure: retry with the same idempotency key." };
-  }
-  return { action: message ? "escalate" : "none", message: message || "No failure." };
-}
-
-/**
- * Deterministic idempotency key for retrying an invocation. The same
- * (contract, method, args) always yields the same key so a retry after a
- * timeout can first check whether the original transaction landed.
- */
-export function retryKey(contractId: string, method: string, args: readonly (string | number | bigint)[]): string {
-  return [contractId, method, ...args.map((a) => String(a))].join("|");
-}
+export function diagnoseFailure(input: { contractErrorCode?: n
