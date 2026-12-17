@@ -6,3 +6,4 @@ mod batch_claims;
 mod settle;
 mod archival;
 mod fuzz;
+mod error;
