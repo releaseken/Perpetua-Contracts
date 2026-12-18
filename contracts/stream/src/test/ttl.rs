@@ -171,6 +171,23 @@ fn min_stream_ttl_includes_a_drift_safety_margin() {
 }
 
 #[test]
+fn seconds_to_ledgers_rounds_up_and_saturates() {
+    for (seconds, expected) in [
+        (0, 0),
+        (1, 1),
+        (5, 1),
+        (6, 2),
+        (u64::MAX, u32::MAX),
+    ] {
+        assert_eq!(
+            storage::seconds_to_ledgers(seconds),
+            expected,
+            "unexpected ledger conversion for {seconds} seconds",
+        );
+    }
+}
+
+#[test]
 fn mock_storage_reports_expired_keys_as_archived_streams() {
     let mut storage = MockPersistentStorage::default();
     storage.mark_live(0);
