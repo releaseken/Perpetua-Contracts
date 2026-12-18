@@ -66,9 +66,13 @@ export async function withIdempotentRetry<T>(
       });
 
       const opPromise = operation(attempt);
-      const res = await Promise.race([opPromise, timeoutPromise]);
-      clearTimeout(timeoutHandle);
-      return res;
+      try {
+        return await Promise.race([opPromise, timeoutPromise]);
+      } finally {
+        if (timeoutHandle !== undefined) {
+          clearTimeout(timeoutHandle);
+        }
+      }
     } catch (err: any) {
       attempt++;
       if (attempt > maxRetries) {
@@ -81,7 +85,12 @@ export async function withIdempotentRetry<T>(
       }
       const jitter = Math.random() * 0.2 + 0.9;
       const delay = Math.min(maxDelay, baseDelay * Math.pow(2, attempt - 1)) * jitter;
-      await new Promise((r) => setTimeout(r, delay));
+      await new Promise<void>((resolve) => {
+        const backoffHandle = setTimeout(() => {
+          clearTimeout(backoffHandle);
+          resolve();
+        }, delay);
+      });
     }
   }
 }
