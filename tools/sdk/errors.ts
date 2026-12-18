@@ -8,7 +8,10 @@
  * @module errors
  */
 
-/** Human-readable message for a known Perpetua stream error code. */
+/**
+ * Numeric discriminants assigned to the stream contract's public errors.
+ * The values are ABI data; keep this union aligned with `stream/src/error.rs`.
+ */
 export type StreamErrorCode =
   | 1  // StreamNotFound
   | 2  // InvalidTimeRange
@@ -83,10 +86,20 @@ const ERROR_MESSAGES: Readonly<Record<number, string>> = Object.freeze({
   34: "BatchSizeExceeded: batch size exceeds the maximum allowed.",
 });
 
-/** Highest known discriminant; the table is dense over `1..=MAX_STREAM_ERROR_CODE`. */
+/**
+ * Highest known stream error discriminant.
+ *
+ * The known error table is dense over the inclusive range `1..=34`; values
+ * outside that range are not recognized by {@link isKnownStreamError}.
+ */
 export const MAX_STREAM_ERROR_CODE = 34;
 
-/** Upper bound on the input length `decodeContractError` will scan (bytes). */
+/**
+ * Maximum diagnostic string length scanned by {@link decodeContractError}.
+ *
+ * JavaScript's `string.length` is used, so this limit is UTF-16 code units,
+ * not encoded bytes. Longer input is rejected without scanning.
+ */
 export const MAX_DIAGNOSTIC_LEN = 512;
 
 /**
@@ -96,10 +109,14 @@ export const MAX_DIAGNOSTIC_LEN = 512;
  * When a Soroban transaction fails the RPC returns `Error(Contract, #N)`.
  * This helper maps `N` to a stable string like `StreamIsPaused` so frontend
  * applications can display meaningful messages without hardcoding the ABI
- * table.
+ * table. The code is only a display/diagnostic value; it does not authenticate
+ * the RPC response or establish that a failed operation was authorized.
  *
- * @param errorCode - Raw integer error discriminant from the RPC response.
- * @returns Human-readable error description, or a fallback for unknown codes.
+ * @param errorCode - Numeric discriminant from an RPC/CLI error. Only integer
+ *   values in the known range have a mapped message; all other numbers are
+ *   returned as unknown.
+ * @returns The mapped message, or an `Unknown stream error` fallback. This
+ *   function does not throw for unknown or non-integer numeric values.
  *
  * @example
  * ```typescript
@@ -117,8 +134,10 @@ export function parseStreamError(errorCode: number): string {
 /**
  * Check whether an error code is a known Perpetua stream error.
  *
- * @param errorCode - Raw integer error discriminant.
- * @returns `true` if the code is in the Perpetua stream error table.
+ * @param errorCode - Candidate numeric discriminant; only integers from
+ *   `1` through {@link MAX_STREAM_ERROR_CODE}, inclusive, are accepted.
+ * @returns `true` when the candidate maps to a known stream error; otherwise
+ *   `false`. No network access or authorization check is performed.
  */
 export function isKnownStreamError(errorCode: number): boolean {
   return Number.isInteger(errorCode) && errorCode >= 1 && errorCode <= MAX_STREAM_ERROR_CODE;
@@ -128,10 +147,15 @@ export function isKnownStreamError(errorCode: number): boolean {
  * Extract the contract error discriminant from an RPC/CLI diagnostic string of
  * the form `Error(Contract, #N)`.
  *
- * Allocation-free beyond the single regex match; inputs longer than
- * `MAX_DIAGNOSTIC_LEN` are rejected so batch payroll runs stay bounded.
+ * The input is treated as untrusted diagnostic text and must be no longer than
+ * {@link MAX_DIAGNOSTIC_LEN} UTF-16 code units. This only extracts a number; it
+ * does not verify the source, validate that the number is known, or determine
+ * whether a caller was authorized.
  *
- * @returns the discriminant, or `null` if the text carries no contract error.
+ * @param diagnostic - RPC/CLI diagnostic expected to contain
+ *   `Error(Contract, #N)`, where `N` has one to ten decimal digits.
+ * @returns The extracted numeric discriminant (which may be unknown), or
+ *   `null` for an overlong/non-string input or text without that pattern.
  */
 export function decodeContractError(diagnostic: string): number | null {
   if (typeof diagnostic !== "string" || diagnostic.length > MAX_DIAGNOSTIC_LEN) {
@@ -141,13 +165,25 @@ export function decodeContractError(diagnostic: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Decode a diagnostic string straight to a human-readable message. */
+/**
+ * Extract a contract code from a diagnostic and map it to its display message.
+ *
+ * @param diagnostic - Untrusted RPC/CLI text subject to
+ *   {@link MAX_DIAGNOSTIC_LEN}.
+ * @returns The mapped or unknown-code message, or `Not a contract error.` when
+ *   no code can be extracted. This is diagnostic text, not an authorization
+ *   decision.
+ */
 export function describeContractError(diagnostic: string): string {
   const code = decodeContractError(diagnostic);
   return code === null ? "Not a contract error." : parseStreamError(code);
 }
 
-/** Frozen snapshot of the code -> message table, for parity checks. */
+/**
+ * Return the frozen mapping from known discriminants to stable messages.
+ *
+ * @returns A read-only view of the complete known error table.
+ */
 export function streamErrorTable(): Readonly<Record<number, string>> {
   return ERROR_MESSAGES;
 }
@@ -155,8 +191,11 @@ export function streamErrorTable(): Readonly<Record<number, string>> {
 /** Recovery action an operator or SDK caller should take for a failure. */
 export type RecoveryAction = "none" | "restore_footprint" | "retry" | "wait_for_ledger" | "escalate";
 
+/** Recovery classification and explanatory message returned by diagnoseFailure. */
 export interface FailureDiagnosis {
+  /** Suggested next action; it is guidance, not an automatic retry decision. */
   action: RecoveryAction;
+  /** Human-readable description suitable for logs or an operator interface. */
   message: string;
 }
 
