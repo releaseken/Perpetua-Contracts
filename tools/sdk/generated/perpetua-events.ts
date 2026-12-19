@@ -481,10 +481,18 @@ export async function parsePerpetuaEvent(
   const topics = typeof eventOrName === "string" ? (maybeTopics ?? []) : (eventOrName.topics ?? []);
   const value = typeof eventOrName === "string" ? (maybeValue ?? {}) : (eventOrName.data ?? eventOrName.value ?? {});
 
+  interface ContractSpecEventParser {
+    parseEvent(
+      eventTopics: RpcTopicValue[],
+      eventValue: RpcEventValue,
+    ): { name?: string; data?: Record<string, unknown> } | undefined;
+  }
+
   const spec = await loadContractSpec();
   if (spec) {
     try {
-      const parsed = spec.parseEvent(topics as any, value as any) as { name?: string; data?: Record<string, unknown> } | undefined;
+      const parser = spec as unknown as ContractSpecEventParser;
+      const parsed = parser.parseEvent(topics, value);
       if (parsed && parsed.name && EVENT_NAMES.includes(parsed.name)) {
         return parsed as PerpetuaEvent;
       }

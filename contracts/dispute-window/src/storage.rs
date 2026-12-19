@@ -55,8 +55,16 @@ pub const CLAIM_SETTLEMENT_BUFFER_SECONDS: u64 = 90 * 24 * 60 * 60;
 /// lifetime: roughly 30 days at nominal close time, with a 10% drift margin.
 ///
 /// Computed as: ceil(30d * 1.1 / 5s) = ceil(2_851_200 / 5) = 570_241 ledgers.
-pub const MIN_CLAIM_TTL_LEDGERS: u32 =
-    ((30 * 24 * 3600 * 11 + 9) / 10 / SECONDS_PER_LEDGER as u32) as u32;
+pub const MIN_CLAIM_TTL_LEDGERS: u32 = {
+    let buffer_seconds: u64 = 30 * 24 * 3600;
+    let with_headroom = (buffer_seconds * 11 + 9) / 10;
+    let ledgers = with_headroom / SECONDS_PER_LEDGER;
+    if ledgers > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        ledgers as u32
+    }
+};
 
 /// Threshold below which the instance entry is re-extended.  ~1 day.
 pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
