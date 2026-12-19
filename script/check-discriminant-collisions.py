@@ -12,6 +12,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Entry:
+    __slots__ = ("code", "name", "line_no")
+
     def __init__(self, code: int, name: str, line_no: int):
         self.code = code
         self.name = name
@@ -36,6 +38,7 @@ _VARIANT_RE = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\)|\{[^}]*\})?\s*"
     r"(?:=\s*(\d+))?\s*,?\s*(?://.*)?$"
 )
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _section_for_heading(stripped: str) -> str | None:
@@ -58,9 +61,8 @@ def _parse_docs(path: Path) -> dict[str, list[Entry]]:
 
     for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         stripped = line.strip()
-        heading = _section_for_heading(stripped)
         if stripped.startswith("## "):
-            current = heading
+            current = _section_for_heading(stripped)
             table_active = False
             if current is not None:
                 sections.setdefault(current, [])
@@ -74,17 +76,18 @@ def _parse_docs(path: Path) -> dict[str, list[Entry]]:
             cells = [cell.strip().strip("`") for cell in stripped.strip("|").split("|")]
             if len(cells) < 2:
                 continue
-            numbers = [(index, cell) for index, cell in enumerate(cells) if cell.isdigit()]
-            if not numbers:
+            code_index = -1
+            code_text = ""
+            name = ""
+            for index, cell in enumerate(cells):
+                if code_index < 0 and cell.isdigit():
+                    code_index = index
+                    code_text = cell
+                elif index != code_index and not name and _IDENT_RE.fullmatch(cell):
+                    name = cell
+            if code_index < 0 or not name:
                 continue
-            code_index, code_text = numbers[0]
-            name_candidates = [
-                cell for index, cell in enumerate(cells)
-                if index != code_index and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cell)
-            ]
-            if not name_candidates:
-                continue
-            sections[current].append(Entry(int(code_text), name_candidates[0], line_no))
+            sections[current].append(Entry(int(code_text), name, line_no))
             table_active = True
             continue
         if stripped and table_active:
@@ -97,10 +100,7 @@ def _parse_docs(path: Path) -> dict[str, list[Entry]]:
     return sections
 
 
-def _parse_rust_enum(path: Path, enum_match: re.Match[str]) -> tuple[str, list[Entry]]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    start = next(index for index, line in enumerate(lines) if enum_match.group(0) in line)
-    enum_name = enum_match.group(1)
+def _parse_rust_enum(lines: list[str], start: int, enum_name: str) -> tuple[str, list[Entry]]:
     entries: list[Entry] = []
     next_code = 0
     depth = 0
@@ -127,11 +127,16 @@ def parse_rust_sources(root: Path = REPO_ROOT / "contracts") -> dict[str, list[E
     sections: dict[str, list[Entry]] = {}
     for path in sorted(root.glob("*/src/**/*.rs")):
         content = path.read_text(encoding="utf-8")
-        for enum_match in _ENUM_RE.finditer(content):
-            enum_name, entries = _parse_rust_enum(path, enum_match)
+        matches = list(_ENUM_RE.finditer(content))
+        if not matches:
+            continue
+        lines = content.splitlines()
+        crate = path.relative_to(root).parts[0]
+        for enum_match in matches:
+            start = next(index for index, line in enumerate(lines) if enum_match.group(0) in line)
+            enum_name, entries = _parse_rust_enum(lines, start, enum_match.group(1))
             if not entries:
                 continue
-            crate = path.relative_to(root).parts[0]
             sections[f"{crate}::{enum_name}"] = entries
     return sections
 
@@ -142,6 +147,8 @@ def _find_intra_collisions(section: str, entries: list[Entry]) -> list[str]:
         by_code.setdefault(entry.code, []).append(entry)
     messages = []
     for code, same_code in by_code.items():
+        if len(same_code) < 2:
+            continue
         names = {entry.name for entry in same_code}
         if len(names) > 1:
             details = ", ".join(f"{entry.name} (line {entry.line_no})" for entry in same_code)
@@ -169,9 +176,6 @@ def _find_ordering_issues(section: str, entries: list[Entry]) -> list[str]:
             messages.append(
                 f"OUT-OF-ORDER in {section}: code {entry.code} at line {entry.line_no}"
             )
-        elif previous is not None and entry.code == previous.code:
-            # Duplicate codes are reported by the intra-collision check.
-            pass
         previous = entry
     return messages
 
@@ -186,10 +190,11 @@ def _audit(sections: dict[str, list[Entry]]) -> int:
 
     for message in ordering:
         print(f"WARNING: {message}")
-    for message in _find_cross_collisions(sections):
+    cross = _find_cross_collisions(sections)
+    for message in cross:
         print(f"WARNING: {message}")
         print(f"SHARED-DECODER FINDING: {message}")
-    if not _find_cross_collisions(sections):
+    if not cross:
         print("No cross-section numeric overlaps detected")
 
     for message in intra:

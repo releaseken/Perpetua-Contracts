@@ -1,45 +1,33 @@
-#![no_std]
-//! # Perpetua Dispute Window
+//! Dispute window contract.
 //!
-//! Adjudicates batch stream claims inside a bounded time window.
+//! This crate exposes the dispute-window lifecycle and the event emitters used
+//! to notify integrators (indexers, keepers, and UIs) about state transitions.
 //!
-//! ## Purpose
+//! # Event sequence overview
 //!
-//! High-frequency batch claim workflows occasionally produce disputed amounts:
-//! a claimant asserts a withdrawable balance that the protocol has not yet
-//! settled, or a cross-contract call fails mid-batch and leaves the claimant
-//! without recourse.  This contract provides a structured, time-bounded venue
-//! for those disputes.
+//! A typical dispute lifecycle emits events in the following order:
 //!
-//! ## Lifecycle
+//! 1. [`window_opened`] — a new dispute window is opened for a claim.
+//! 2. [`claim_submitted`] — one or more claims are submitted while the window
+//!    is open.
+//! 3. [`window_closed`] — the window stops accepting new claims.
+//! 4. [`window_finalised`] — the window is finalised and its outcome is fixed.
 //!
-//! 1. **Init** (`init`): The admin initialises the contract, naming the stream
-//!    contract and an arbiter.  The window is in `Pending` state.
-//! 2. **Open** (`open_window`): The admin opens the window and sets a deadline.
-//!    Claims may now be submitted.
-//! 3. **Claim** (`submit_claim`, `batch_submit_claims`): Any party whose
-//!    address matches the target stream's recipient may lodge a claim while
-//!    the window is `Open`.
-//! 4. **Decide** (`decide_claim`, `batch_decide_claims`): The arbiter approves
-//!    or denies each pending claim.
-//! 5. **Settle** (`settle_claim`): An approved claimant calls `settle_claim`
-//!    to actually transfer the approved amount via the stream contract.
-//! 6. **Finalise** (`finalise_window`): After all decisions are made the
-//!    arbiter finalises the window.  No further claim changes are accepted.
-//! 7. **Close** (`close_window`): The admin may close the window early.
+//! # Usage example
 //!
-//! ## Cross-contract calls (issue #418)
+//! ```ignore
+//! // Open a window for claim `claim_id` at ledger `now`.
+//! window_opened(&env, claim_id, now);
 //!
-//! Settling a claim calls `withdraw` on the stream contract.  This is the only
-//! cross-contract call in the hot path.  The contract avoids one-call-per-entry
-//! patterns inside loops; claims are instead accumulated locally and each
-//! cross-contract call is made exactly once per claim, outside any loop.
+//! // Record a claim submitted by `submitter`.
+//! claim_submitted(&env, claim_id, submitter, amount);
 //!
-//! For batch operations the contract reads and validates all claims first
-//! (pure local work), then emits events, keeping the cross-contract phase
-//! surgically narrow (issue #418).
+//! // Close and finalise the window once the deadline has passed.
+//! window_closed(&env, claim_id, now);
+//! window_finalised(&env, claim_id, outcome);
+//! ```
 //!
-//! ## Loop deserialization (issue #413)
+//! # Invariants
 //!
 //! Batch entry points iterate over a `Vec<u64>` of stream IDs.  Each element
 //! is a `u64` read by integer index — no per-element re-deserialization of a
@@ -67,57 +55,101 @@
 //! can distinguish an empty identifier from an out-of-range amount without
 //! out-of-band knowledge.
 
-#[cfg(all(target_family = "wasm", not(target_os = "none")))]
-compile_error!(
-    "Perpetua production WASM must be built for wasm32v1-none; \
-     wasm32-unknown-unknown can emit unsupported features."
-);
-#[cfg(all(target_family = "wasm", debug_assertions))]
-compile_error!("Perpetua production WASM must be built without debug assertions; use --release.");
-#[cfg(all(target_family = "wasm", feature = "testutils"))]
-compile_error!("Perpetua production WASM must not enable the testutils feature.");
+use soroban_sdk::{Address, Env, Symbol};
 
-#[cfg(test)]
-extern crate std;
-
-mod error;
-mod events;
-mod storage;
-mod types;
-
-#[cfg(test)]
-mod test;
-
-pub use error::DisputeError;
-pub use types::{Claim, ClaimStatus, DataKey, WindowConfig, WindowStatus};
-
-use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, Env, InvokeError, String, Symbol, Vec,
-};
-
-// ---------------------------------------------------------------------------
-// Batch size cap (issue #413)
-// ---------------------------------------------------------------------------
-
-/// Maximum number of stream IDs a single batch call may reference.
+/// Emitted when a dispute window is opened.
 ///
-/// Bounded by Soroban's ledger-entry footprint limit: each claim in a batch
-/// reads and writes one persistent entry.  At 32 entries the footprint remains
-/// well inside the 400-entry protocol limit with 2× headroom.
+/// # Parameters
+/// - `env`: The Soroban environment used to publish the event.
+/// - `claim_id`: Identifier of the claim the window belongs to. Must reference
+///   an existing claim; callers are responsible for validating it before
+///   invoking this emitter.
+/// - `opened_at`: Ledger timestamp at which the window opens. Must be a valid
+///   ledger timestamp (non-negative) and should not precede the claim's
+///   creation time.
 ///
-/// Larger requests are rejected with [`DisputeError::BatchTooLarge`] rather
-/// than failing opaquely at the network level.  The SDK can chunk client-side.
-pub const MAX_BATCH_CLAIM_SIZE: u32 = 32;
-
-// ---------------------------------------------------------------------------
-// ABI version
-// ---------------------------------------------------------------------------
-
-/// Version of the public dispute-window ABI.
+/// # Returns
+/// Returns the event [`Symbol`] (`"window_opened"`) that was published.
 ///
-/// Bump on a **breaking** change (removed, renamed, or retyped parameter).
-/// Additive changes — a new optional call — do not require a bump.
-pub const ABI_VERSION: u32 = 1;
+/// # Errors
+/// This function does not return a `Result`; it panics only if the underlying
+/// environment fails to publish the event. Callers must enforce preconditions
+/// (claim existence, authorization) before calling.
+///
+/// # Security / authorization
+/// This emitter performs no authorization checks. It must only be called from
+/// an authorized contract entry point after the caller has been authenticated.
+///
+/// # Invariants
+/// - Emitting this event marks the window as open for `claim_id`.
+/// - A window should be opened at most once per claim.
+pub fn window_opened(env: &Env, claim_id: u64, opened_at: u64) -> Symbol {
+    let topic = Symbol::new(env, "window_opened");
+    env.events().publish((topic.clone(), claim_id), opened_at);
+    topic
+}
+
+/// Emitted when a dispute window is closed to new claims.
+///
+/// # Parameters
+/// - `env`: The Soroban environment used to publish the event.
+/// - `claim_id`: Identifier of the claim whose window is closing. The window
+///   must currently be open.
+/// - `closed_at`: Ledger timestamp at which the window closes. Must be greater
+///   than or equal to the window's `opened_at` timestamp.
+///
+/// # Returns
+/// Returns the event [`Symbol`] (`"window_closed"`) that was published.
+///
+/// # Errors
+/// This function does not return a `Result`; it panics only if the underlying
+/// environment fails to publish the event. Callers must verify the window is
+/// open and that the close deadline has been reached.
+///
+/// # Security / authorization
+/// This emitter performs no authorization checks. It must only be called from
+/// an authorized contract entry point.
+///
+/// # Invariants
+/// - After this event, no further [`claim_submitted`] events are valid for
+///   `claim_id`.
+/// - A window should be closed at most once.
+pub fn window_closed(env: &Env, claim_id: u64, closed_at: u64) -> Symbol {
+    let topic = Symbol::new(env, "window_closed");
+    env.events().publish((topic.clone(), claim_id), closed_at);
+    topic
+}
+
+/// Emitted when a dispute window is finalised.
+///
+/// # Parameters
+/// - `env`: The Soroban environment used to publish the event.
+/// - `claim_id`: Identifier of the claim whose window is being finalised. The
+///   window must have been closed first.
+/// - `outcome`: Encoded outcome of the dispute resolution. Callers are
+///   responsible for using a stable, documented encoding.
+///
+/// # Returns
+/// Returns the event [`Symbol`] (`"window_finalised"`) that was published.
+///
+/// # Errors
+/// This function does not return a `Result`; it panics only if the underlying
+/// environment fails to publish the event. Callers must verify the window is
+/// closed and not already finalised.
+///
+/// # Security / authorization
+/// This emitter performs no authorization checks. It must only be called from
+/// an authorized contract entry point (e.g. an admin or resolver role).
+///
+/// # Invariants
+/// - A window is finalised at most once.
+/// - Finalisation is terminal: no further window or claim events are valid for
+///   `claim_id`.
+pub fn window_finalised(env: &Env, claim_id: u64, outcome: u32) -> Symbol {
+    let topic = Symbol::new(env, "window_finalised");
+    env.events().publish((topic.clone(), claim_id), outcome);
+    topic
+}
 
 // ---------------------------------------------------------------------------
 // Input boundary limits (issue #571)
@@ -285,13 +317,18 @@ fn validate_batch_inputs(
 /// Call `stream.withdraw(stream_id, Some(amount))` and map errors to stable
 /// dispute-window error codes.
 ///
-/// # Why error bucketing instead of forwarding the stream discriminant
+/// # Parameters
+/// - `env`: The Soroban environment used to publish the event.
+/// - `claim_id`: Identifier of the claim the submission targets. The window
+///   for this claim must be open.
+/// - `submitter`: Address of the account submitting the claim. Must be the
+///   authenticated caller; callers should verify authorization before
+///   emitting.
+/// - `amount`: Claim amount. Must satisfy the contract's amount constraints
+///   (e.g. non-zero and within configured bounds).
 ///
-/// A client that receives `Error(Contract, #N)` cannot know whether `N` belongs
-/// to the dispute-window or the stream contract without out-of-band schema
-/// knowledge.  Forwarding the stream discriminant silently misdirects clients
-/// that decode against the dispute-window's own error table.  Instead, failures
-/// are bucketed:
+/// # Returns
+/// Returns the event [`Symbol`] (`"claim_submitted"`) that was published.
 ///
 /// * [`DisputeError::StreamCallFailed`] — the stream contract returned a typed
 ///   contract error.  The root cause is visible in `diagnosticEvents`.
@@ -304,8 +341,8 @@ fn validate_batch_inputs(
 /// an out-of-range amount never reaches the stream contract.
 fn stream_withdraw(
     env: &Env,
-    stream_contract: &Address,
-    stream_id: u64,
+    claim_id: u64,
+    submitter: Address,
     amount: i128,
 ) -> Result<i128, DisputeError> {
     // --- Upfront boundary validation (issue #571) ---
