@@ -45,6 +45,7 @@ export interface PerpetuaCliResult {
 export const I128_MAX = (1n << 127n) - 1n;
 export const SECONDS_PER_DAY = 86_400;
 const U64_MAX = (1n << 64n) - 1n;
+const DECIMAL_INT_RE = /^[0-9]+$/;
 
 export class CliInvariantError extends Error {
   readonly code: string;
@@ -63,7 +64,7 @@ function requirePositiveInt(name: string, v: number, code: string): void {
 
 /** Parse a decimal string into a bigint in (0, i128::MAX]; rejects anything else. */
 export function parsePositiveAmount(raw: string, code = "InvalidAmount"): bigint {
-  if (typeof raw !== "string" || !/^[0-9]+$/.test(raw)) {
+  if (typeof raw !== "string" || raw.length === 0 || !DECIMAL_INT_RE.test(raw)) {
     throw new CliInvariantError(code, `amount must be a decimal integer string, got ${JSON.stringify(raw)}`);
   }
   const v = BigInt(raw);
@@ -83,13 +84,14 @@ export function buildCreateOperation(input: CreateCliInput) {
     throw new CliInvariantError("InvalidCliff", `cliffDays must be within [0, durationDays], got ${cliffDays}`);
   }
   const deposit = parsePositiveAmount(input.amount, "InvalidDeposit");
+  const durationSeconds = input.durationDays * SECONDS_PER_DAY;
   const cliffTime = startTime + cliffDays * SECONDS_PER_DAY;
-  const endTime = startTime + input.durationDays * SECONDS_PER_DAY;
+  const endTime = startTime + durationSeconds;
   if (BigInt(endTime) > U64_MAX || !Number.isSafeInteger(endTime)) {
     throw new CliInvariantError("Overflow", "endTime overflows");
   }
   // Deposit must cover at least one unit per second of duration.
-  if (deposit < BigInt(endTime - startTime)) {
+  if (deposit < BigInt(durationSeconds)) {
     throw new CliInvariantError("DepositRateTooLow", "deposit is smaller than the stream duration in seconds");
   }
 
