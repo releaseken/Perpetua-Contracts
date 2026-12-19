@@ -58,7 +58,7 @@ export async function withIdempotentRetry<T>(
   let attempt = 0;
   while (true) {
     try {
-      let timeoutHandle: any;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => {
           reject(new Error(`Operation timed out after ${timeoutMs}ms`));
@@ -67,15 +67,17 @@ export async function withIdempotentRetry<T>(
 
       const opPromise = operation(attempt);
       const res = await Promise.race([opPromise, timeoutPromise]);
-      clearTimeout(timeoutHandle);
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
       return res;
-    } catch (err: any) {
+    } catch (err: unknown) {
       attempt++;
       if (attempt > maxRetries) {
         throw err;
       }
       // Check if error is non-retryable (e.g., explicit client invariant violation)
-      const msg = String(err?.message ?? "");
+      const msg = err instanceof Error ? err.message : String(err ?? "");
       if (msg.includes("batch too large") || msg.includes("invalid contract")) {
         throw err;
       }

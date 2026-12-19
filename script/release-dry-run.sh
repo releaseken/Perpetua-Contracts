@@ -297,12 +297,13 @@ else
 
   # 2.1 RPC Connectivity & Latest Ledger check
   info "Checking RPC endpoint connectivity at '$RPC_URL'..."
-  RPC_RESPONSE=$(curl -s -m 10 -X POST "$RPC_URL" \
+  CURL_EXIT=0
+  RPC_RESPONSE=$(curl -fsS --connect-timeout 10 --max-time 15 -X POST "$RPC_URL" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}' 2>/dev/null || echo "")
+    -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}') || CURL_EXIT=$?
 
-  if [[ -z "$RPC_RESPONSE" ]]; then
-    fail "RPC endpoint '$RPC_URL' unreachable or connection timed out."
+  if [[ "$CURL_EXIT" -ne 0 || -z "$RPC_RESPONSE" ]]; then
+    fail "RPC endpoint '$RPC_URL' unreachable or returned HTTP error (curl exit $CURL_EXIT)."
   fi
 
   LEDGER_SEQ=$(echo "$RPC_RESPONSE" | python3 -c 'import sys,json; r=json.load(sys.stdin); print(r.get("result",{}).get("sequence",""))' 2>/dev/null || true)
