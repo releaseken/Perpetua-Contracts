@@ -372,25 +372,29 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn split_sums_to_total_exact_divisor() {
-        let s = split_proportional(100, 1, 2).unwrap();
+    fn split_sums_to_total_exact_divisor() -> Result<(), Error> {
+        let s = split_proportional(100, 1, 2)?;
         assert_eq!(s.part_a, 50);
         assert_eq!(s.part_b, 50);
         assert_eq!(s.part_a + s.part_b, 100);
+        Ok(())
     }
 
     #[test]
-    fn split_distributes_residue_to_part_b() {
+    fn split_distributes_residue_to_part_b() -> Result<(), Error> {
         // 7 split 50/100: 3.5 → part_a=3, part_b=4
-        let s = split_proportional(7, 50, 100).unwrap();
+        let s = split_proportional(7, 50, 100)?;
         assert_eq!(s.part_a, 3);
         assert_eq!(s.part_b, 4);
         assert_eq!(s.part_a + s.part_b, 7);
+        Ok(())
     }
 
     #[test]
     fn split_at_zero_numerator_gives_all_to_part_b() {
-        let s = split_proportional(1_000, 0, 100).unwrap();
+        let Ok(s) = split_proportional(1_000, 0, 100) else {
+            panic!("expected split_proportional(1_000, 0, 100) to succeed");
+        };
         assert_eq!(s.part_a, 0);
         assert_eq!(s.part_b, 1_000);
     }
