@@ -51,8 +51,11 @@ export function detectArchivedStream(
   streamCount: bigint | number | string,
   streamId: bigint | number | string,
 ): boolean {
-  const id = BigInt(streamId);
-  const count = BigInt(streamCount);
+  if (typeof streamExists !== "boolean") {
+    throw new Error("stream_exists must be a boolean");
+  }
+  const id = parseU64(streamId, "stream_id");
+  const count = parseU64(streamCount, "stream_count");
   return streamExists === false && id < count;
 }
 
@@ -60,6 +63,66 @@ export function detectArchivedStream(
 export const MAX_RESTORE_ATTEMPTS = 10;
 export const MAX_RESTORE_BACKOFF_MS = 60_000;
 const U64_MAX = 18_446_744_073_709_551_615n;
+
+function parseU64(value: bigint | number | string, label: string): bigint {
+  if (
+    (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0)) ||
+    (typeof value === "string" && !/^(0|[1-9][0-9]*)$/.test(value)) ||
+    (typeof value !== "bigint" && typeof value !== "number" && typeof value !== "string")
+  ) {
+    throw new Error(`${label} must be a decimal unsigned 64-bit integer`);
+  }
+
+  const parsed = BigInt(value);
+  if (parsed < 0n || parsed > U64_MAX) {
+    throw new Error(`${label} must be in [0, ${U64_MAX}]`);
+  }
+  return parsed;
+}
+
+function validateContractId(contractId: string): void {
+  if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+    throw new Error("contract_id must be a valid Stellar contract address");
+  }
+  try {
+    Address.fromString(contractId);
+  } catch {
+    throw new Error("contract_id must be a valid Stellar contract address");
+  }
+}
+
+function validateRestoreParams(params: RestoreFootprintParams): void {
+  if (!params || typeof params !== "object") {
+    throw new Error("restore params must be an object");
+  }
+  parseU64(params.streamId, "stream_id");
+  if (typeof params.source !== "string" || !params.source.trim()) {
+    throw new Error("source secret cannot be empty");
+  }
+  if (typeof params.networkPassphrase !== "string" || !params.networkPassphrase.trim()) {
+    throw new Error("network_passphrase cannot be empty");
+  }
+  if (typeof params.horizonUrl !== "string" || !params.horizonUrl.trim()) {
+    throw new Error("horizon_url cannot be empty");
+  }
+
+  validateContractId(params.contractId);
+  try {
+    Keypair.fromSecret(params.source);
+  } catch {
+    throw new Error("source secret must be a valid Stellar secret key");
+  }
+
+  let horizonUrl: URL;
+  try {
+    horizonUrl = new URL(params.horizonUrl);
+  } catch {
+    throw new Error("horizon_url must be a valid HTTP(S) URL");
+  }
+  if ((horizonUrl.protocol !== "http:" && horizonUrl.protocol !== "https:") || !horizonUrl.hostname) {
+    throw new Error("horizon_url must be a valid HTTP(S) URL");
+  }
+}
 
 /**
  * Frozen layout of the persistent key, mirroring `DataKey::Stream(u64)` in
@@ -112,15 +175,25 @@ export async function restoreAndRetry<T>(
   params: RestoreAndRetryParams,
   read: () => Promise<{ streamExists: boolean; streamCount: bigint | number | string; value: T }>,
 ): Promise<RestoreAndRetryResult<T>> {
+  if (!params || typeof params !== "object") {
+    throw new Error("restore params must be an object");
+  }
+  if (typeof read !== "function") {
+    throw new Error("read must be a function");
+  }
   const maxAttempts = params.maxAttempts ?? 3;
   const backoffMs = params.backoffMs ?? 1000;
   const sleep = params.sleep ?? defaultSleep;
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 0 || maxAttempts > MAX_RESTORE_ATTEMPTS) {
     throw new Error(`maxAttempts must be an integer in [0, ${MAX_RESTORE_ATTEMPTS}]`);
   }
-  if (!Number.isFinite(backoffMs) || backoffMs < 0 || backoffMs > MAX_RESTORE_BACKOFF_MS) {
-    throw new Error(`backoffMs must be in [0, ${MAX_RESTORE_BACKOFF_MS}]`);
+  if (!Number.isSafeInteger(backoffMs) || backoffMs < 0 || backoffMs > MAX_RESTORE_BACKOFF_MS) {
+    throw new Error(`backoffMs must be an integer in [0, ${MAX_RESTORE_BACKOFF_MS}]`);
   }
+  if (params.sleep !== undefined && typeof params.sleep !== "function") {
+    throw new Error("sleep must be a function");
+  }
+  validateRestoreParams(params);
 
   let attempts = 0;
   let restored = false;
@@ -160,6 +233,19 @@ export function buildRestoreFootprintTransaction(
   fee = "1000000",
   timeoutSeconds = 30,
 ): Transaction {
+  if (typeof networkPassphrase !== "string" || !networkPassphrase.trim()) {
+    throw new Error("network_passphrase cannot be empty");
+  }
+  if (!/^[1-9][0-9]*$/.test(fee)) {
+    throw new Error("fee must be a positive signed 64-bit integer");
+  }
+  if (BigInt(fee) > 9_223_372_036_854_775_807n) {
+    throw new Error("fee must be a positive signed 64-bit integer");
+  }
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0) {
+    throw new Error("timeoutSeconds must be a positive safe integer");
+  }
+
   const sorobanData = restoreFootprintData(key);
   return new TransactionBuilder(account, { fee, networkPassphrase })
     .setSorobanData(sorobanData)
@@ -178,10 +264,8 @@ export function restoreFootprintData(key: xdr.LedgerKey): xdr.SorobanTransaction
 
 /** Build the persistent ledger key used by DataKey::Stream(streamId). */
 export function streamLedgerKey(contractId: string, streamId: bigint | number | string): xdr.LedgerKey {
-  const id = BigInt(streamId);
-  if (id < 0n || id > U64_MAX) {
-    throw new Error("stream_id must be an unsigned 64-bit integer");
-  }
+  const id = parseU64(streamId, "stream_id");
+  validateContractId(contractId);
 
   const key = xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol("Stream"),
@@ -202,6 +286,7 @@ export function streamLedgerKey(contractId: string, streamId: bigint | number | 
 export async function buildSignedRestoreFootprint(
   params: RestoreFootprintParams,
 ): Promise<RestoreFootprintResult> {
+  validateRestoreParams(params);
   const key = streamLedgerKey(params.contractId, params.streamId);
   const keypair = Keypair.fromSecret(params.source);
   const server = new Horizon.Server(params.horizonUrl);

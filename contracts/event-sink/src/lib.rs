@@ -95,7 +95,11 @@ impl EventSink {
     /// # Errors
     ///
     /// * [`SinkError::AlreadyInitialized`] — `init` has already been called.
+    /// * [`SinkError::InvalidNewAdmin`] — `admin` is the zero address or this contract.
     pub fn init(env: Env, admin: Address) -> Result<(), SinkError> {
+        if storage::is_forbidden_admin(&env, &admin) {
+            return Err(SinkError::InvalidNewAdmin);
+        }
         if env.storage().instance().has(&DataKey::Config) {
             return Err(SinkError::AlreadyInitialized);
         }
@@ -131,6 +135,8 @@ impl EventSink {
     ///
     /// # Validation (issue #461 — custom error messages per failure mode)
     ///
+    /// Entry structure is validated before authentication or storage access.
+    ///
     /// | Check | Error on failure |
     /// |-------|-----------------|
     /// | Sink is `accepting` | [`SinkError::Unauthorized`] |
@@ -147,6 +153,7 @@ impl EventSink {
     /// * [`SinkError::EntryCountOverflow`] — the entry counter reached `u64::MAX`.
     /// * [`SinkError::InvariantViolation`] — post-condition counter check failed.
     pub fn emit(env: Env, caller: Address, entry: SinkEntry) -> Result<u64, SinkError> {
+        Self::validate_entry(&env, &entry)?;
         caller.require_auth();
 
         // Re-entrancy gate: fail immediately if another emit is in progress.
@@ -163,6 +170,7 @@ impl EventSink {
     }
 
     fn emit_inner(env: &Env, caller: &Address, entry: SinkEntry) -> Result<u64, SinkError> {
+        Self::validate_entry(env, &entry)?;
         let config = storage::load_config(env)?;
 
         if !config.accepting {
@@ -171,8 +179,6 @@ impl EventSink {
         if !storage::is_registered_emitter(env, caller) {
             return Err(SinkError::CallerNotRegisteredEmitter);
         }
-
-        Self::validate_entry(env, &entry)?;
 
         // CEI: allocate ID and write counter before emitting the event.
         let count_before = storage::entry_count(env);

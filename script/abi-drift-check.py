@@ -60,6 +60,23 @@ class CheckError(RuntimeError):
     """Raised when the check cannot run at all (missing file, unparsable)."""
 
 
+class InputValidationError(CheckError):
+    """Raised when a source-extraction helper receives invalid input."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
+
+
+def _validate_source(source: str, entrypoint: str) -> None:
+    if not isinstance(source, str):
+        raise InputValidationError(
+            "E_SOURCE_TYPE",
+            f"{entrypoint} source must be str, got {type(source).__name__}",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Source extraction
 # ---------------------------------------------------------------------------
@@ -72,6 +89,7 @@ def strip_comments(source: str) -> str:
     unbalanced `*/`, and leaving them alone keeps this helper easy to audit.
     The quote tracking means a `//` inside a string literal is not a comment.
     """
+    _validate_source(source, "strip_comments")
     out = []
     for line in source.splitlines():
         idx = 0
@@ -97,6 +115,19 @@ def strip_comments(source: str) -> str:
 
 def snake_case(name: str) -> str:
     """`StreamCreated` -> `stream_created`, matching the soroban macro."""
+    if not isinstance(name, str):
+        raise InputValidationError(
+            "E_IDENTIFIER_TYPE",
+            f"snake_case identifier must be str, got {type(name).__name__}",
+        )
+    if not name:
+        raise InputValidationError("E_IDENTIFIER_EMPTY", "identifier must not be empty")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise InputValidationError(
+            "E_IDENTIFIER_FORMAT",
+            "identifier must contain only ASCII letters, digits, or underscores "
+            "and must not start with a digit",
+        )
     step = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step).lower()
 
@@ -113,11 +144,19 @@ def extract_events(source: str) -> list[dict]:
     required on the field so that helper methods (`impl` blocks) are never
     mistaken for fields.
     """
+    _validate_source(source, "extract_events")
     source = strip_comments(source)
     events: list[dict] = []
+    seen_names: set[str] = set()
 
     for match in re.finditer(r"#\[contractevent\]\s*pub struct (\w+)\s*\{", source):
         struct_name = match.group(1)
+        event_name = snake_case(struct_name)
+        if event_name in seen_names:
+            raise InputValidationError(
+                "E_DUPLICATE_EVENT", f"duplicate event name: {event_name}"
+            )
+        seen_names.add(event_name)
         start = match.end()
         end = source.find("\n}", start)
         if end == -1:
@@ -143,7 +182,7 @@ def extract_events(source: str) -> list[dict]:
         events.append(
             {
                 "struct": struct_name,
-                "name": snake_case(struct_name),
+                "name": event_name,
                 "topics": topics,
                 "payload": payload,
             }
@@ -156,11 +195,17 @@ def extract_events(source: str) -> list[dict]:
 
 def extract_public_constants(source: str) -> dict[str, str]:
     """Extract `pub const NAME: TYPE = VALUE;` from a Rust source file."""
+    _validate_source(source, "extract_public_constants")
     source = strip_comments(source)
     consts: dict[str, str] = {}
     pattern = r"pub\s+const\s+(\w+)\s*:\s*[^=]+?=\s*([^;]+);"
     for match in re.finditer(pattern, source):
-        consts[match.group(1)] = re.sub(r"\s+", "", match.group(2))
+        name = match.group(1)
+        if name in consts:
+            raise InputValidationError(
+                "E_DUPLICATE_CONSTANT", f"duplicate public constant: {name}"
+            )
+        consts[name] = re.sub(r"\s+", "", match.group(2))
     return consts
 
 

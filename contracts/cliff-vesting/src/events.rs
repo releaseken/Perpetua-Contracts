@@ -200,3 +200,236 @@ pub fn role_updated(env: &Env, role: &str, new_holder: Address) {
     }
     .publish(env);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::{vec, IntoVal, TryFromVal};
+
+    fn make_schedule(env: &Env) -> VestingSchedule {
+        VestingSchedule {
+            grantor: Address::generate(env),
+            beneficiary: Address::generate(env),
+            token: Address::generate(env),
+            deposited: 1_000,
+            withdrawn: 250,
+            start_time: 100,
+            end_time: 1_000,
+            cliff_time: 200,
+            status: ScheduleStatus::Active,
+        }
+    }
+
+    #[test]
+    fn schedule_created_emits_expected_event() {
+        let env = Env::default();
+        let s = make_schedule(&env);
+        schedule_created(&env, 7, &s);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(topics.len(), 3);
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 7);
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(1).unwrap()).unwrap(),
+            s.grantor
+        );
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(2).unwrap()).unwrap(),
+            s.beneficiary
+        );
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            s.token.clone().into_val(&env),
+            s.deposited.into_val(&env),
+            s.start_time.into_val(&env),
+            s.end_time.into_val(&env),
+            s.cliff_time.into_val(&env),
+        ];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn schedule_created_boundary_zero_values() {
+        let env = Env::default();
+        let mut s = make_schedule(&env);
+        s.deposited = 0;
+        s.start_time = 0;
+        s.end_time = 0;
+        s.cliff_time = 0;
+        schedule_created(&env, 0, &s);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, _) = events.get(0).unwrap();
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 0);
+    }
+
+    #[test]
+    fn withdrawn_emits_expected_event() {
+        let env = Env::default();
+        let s = make_schedule(&env);
+        withdrawn(&env, 3, &s, 125);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(topics.len(), 2);
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 3);
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(1).unwrap()).unwrap(),
+            s.beneficiary
+        );
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            125i128.into_val(&env),
+            s.withdrawn.into_val(&env),
+            s.deposited.into_val(&env),
+            s.status.into_val(&env),
+        ];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn withdrawn_zero_amount_boundary() {
+        let env = Env::default();
+        let s = make_schedule(&env);
+        withdrawn(&env, 0, &s, 0);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, _, data) = events.get(0).unwrap();
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            0i128.into_val(&env),
+            s.withdrawn.into_val(&env),
+            s.deposited.into_val(&env),
+            s.status.into_val(&env),
+        ];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn revoked_emits_expected_event() {
+        let env = Env::default();
+        let s = make_schedule(&env);
+        revoked(&env, 9, &s, 500, 300);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(topics.len(), 3);
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 9);
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(1).unwrap()).unwrap(),
+            s.grantor
+        );
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(2).unwrap()).unwrap(),
+            s.beneficiary
+        );
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            500i128.into_val(&env),
+            300i128.into_val(&env),
+            s.withdrawn.into_val(&env),
+            s.end_time.into_val(&env),
+        ];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn revoked_zero_refund_boundary() {
+        let env = Env::default();
+        let s = make_schedule(&env);
+        revoked(&env, 0, &s, 0, 0);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, _, data) = events.get(0).unwrap();
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![
+            &env,
+            0i128.into_val(&env),
+            0i128.into_val(&env),
+            s.withdrawn.into_val(&env),
+            s.end_time.into_val(&env),
+        ];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn schedule_paused_emits_expected_event() {
+        let env = Env::default();
+        schedule_paused(&env, 42, 1_234);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(topics.len(), 1);
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 42);
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![&env, 1_234u64.into_val(&env)];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn schedule_paused_zero_boundary() {
+        let env = Env::default();
+        schedule_paused(&env, 0, 0);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 0);
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![&env, 0u64.into_val(&env)];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn schedule_resumed_emits_expected_event() {
+        let env = Env::default();
+        schedule_resumed(&env, 5, 10, 20);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 5);
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> =
+            vec![&env, 10u64.into_val(&env), 20u64.into_val(&env)];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn ttl_extended_emits_expected_event() {
+        let env = Env::default();
+        ttl_extended(&env, 11, 500);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(u64::try_from_val(&env, &topics.get(0).unwrap()).unwrap(), 11);
+        let expected: soroban_sdk::Vec<soroban_sdk::Val> = vec![&env, 500u32.into_val(&env)];
+        assert_eq!(data, expected.into_val(&env));
+    }
+
+    #[test]
+    fn role_updated_emits_expected_event() {
+        let env = Env::default();
+        let holder = Address::generate(&env);
+        role_updated(&env, "admin", holder.clone());
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, _) = events.get(0).unwrap();
+        assert_eq!(topics.len(), 2);
+        assert_eq!(
+            Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+            symbol_short!("admin")
+        );
+        assert_eq!(
+            Address::try_from_val(&env, &topics.get(1).unwrap()).unwrap(),
+            holder
+        );
+    }
+}

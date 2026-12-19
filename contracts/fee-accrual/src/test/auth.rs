@@ -2,9 +2,9 @@
 //! for `fee-accrual` (issue #385, #389).
 
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::Address;
+use soroban_sdk::{Address, Env, String};
 
-use crate::FeeError;
+use crate::{FeeAccrual, FeeAccrualClient, FeeError};
 
 use super::common::Harness;
 
@@ -25,6 +25,32 @@ fn double_init_returns_already_initialized() {
         .unwrap_err()
         .unwrap();
     assert_eq!(err, FeeError::AlreadyInitialized);
+}
+
+#[test]
+fn init_rejects_zero_role_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(FeeAccrual, ());
+    let client = FeeAccrualClient::new(&env, &contract_id);
+    let valid = Address::generate(&env);
+    let zero = Address::from_string(&String::from_str(
+        &env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    assert_eq!(
+        client.try_init(
+            &zero,
+            &valid,
+            &valid,
+            &valid,
+            &valid,
+            &100,
+            &1_000,
+        ),
+        Err(Ok(FeeError::InvalidRoleAddress))
+    );
 }
 
 #[test]

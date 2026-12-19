@@ -27,6 +27,46 @@ use soroban_sdk::contracterror;
 ///
 /// A claim for zero tokens is rejected with [`DisputeError::InvalidClaimAmount`]
 /// rather than silently accepted or silently dropped.
+///
+/// # Event-emitter error semantics (issue #631)
+///
+/// The event emitters in `events.rs` (`window_opened`, `window_closed`,
+/// `window_finalised`, `claim_submitted`) are pure publishers: they never
+/// return a `Result` and never fail on their own.  Any error a caller observes
+/// while emitting an event originates from the state transition that precedes
+/// the emit, and is one of the variants below:
+///
+/// * `window_opened` — emitted only after a successful open; callers must have
+///   passed the admin authorization check (`Unauthorized`) and the window must
+///   not already be open (`WindowAlreadyOpen`).
+/// * `window_closed` — emitted only after a successful close; the window must
+///   currently be open (`WindowNotOpen`) and the caller must be the arbiter
+///   (`NotArbiter`).
+/// * `window_finalised` — emitted only after a successful finalise; the window
+///   must be closed (`WindowNotOpen` / `WindowClosed`) and the caller must be
+///   the arbiter (`NotArbiter`).
+/// * `claim_submitted` — emitted only after a successful claim; the window must
+///   be open (`WindowNotOpen`), the claimant must match the stream recipient
+///   (`ClaimantMismatch`), the amount must be non-zero (`InvalidClaimAmount`),
+///   the stream ID must be unique in the batch (`DuplicateStreamId`), and the
+///   claim must not already exist (`ClaimAlreadyExists`).
+///
+/// # Usage example
+///
+/// ```ignore
+/// // Integrator sequence for a dispute window lifecycle:
+/// // 1. admin calls open()  -> emits window_opened
+/// // 2. claimants call submit_claim() -> emits claim_submitted per claim
+/// // 3. arbiter calls close() -> emits window_closed
+/// // 4. arbiter calls finalise() -> emits window_finalised
+/// //
+/// // Match on the typed error to branch client-side:
+/// match result {
+///     Err(DisputeError::WindowNotOpen) => { /* window not yet open */ }
+///     Err(DisputeError::ClaimAlreadyExists) => { /* duplicate claim */ }
+///     _ => {}
+/// }
+/// ```
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -104,6 +144,21 @@ pub enum DisputeError {
     /// The claim entry has already been extended to the maximum TTL for this
     /// ledger; no further extension is possible.
     TtlAlreadyMaximal = 22,
+
+    // --- Input boundary validation (issue #571) ---
+
+    /// A required identifier argument (e.g. a stream ID or window ID) was empty.
+    EmptyIdentifier = 23,
+    /// A numeric quantity argument was zero where a strictly positive value is required.
+    ZeroQuantity = 24,
+    /// A numeric quantity argument was negative or otherwise out of the accepted range.
+    QuantityOutOfRange = 25,
+    /// A caller-supplied payload exceeded the maximum permitted size.
+    PayloadTooLarge = 26,
+    /// A caller-supplied collection contained duplicate entries.
+    DuplicateEntry = 27,
+    /// A caller-supplied argument was malformed and could not be decoded or interpreted.
+    MalformedInput = 28,
 }
 
 impl DisputeError {

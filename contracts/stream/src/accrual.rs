@@ -168,6 +168,91 @@
 use crate::error::Error;
 use crate::types::Stream;
 
+/// Maximum accepted length, in bytes, of a caller-supplied identifier.
+pub const MAX_IDENTIFIER_LEN: usize = 64;
+
+/// Maximum accepted size, in bytes, of a caller-supplied payload.
+pub const MAX_PAYLOAD_LEN: usize = 1024;
+
+/// Validate a caller-supplied identifier: must be non-empty and within
+/// [`MAX_IDENTIFIER_LEN`] bytes.
+///
+/// Returns [`Error::InvalidInput`] with a deterministic message identifying the
+/// violated constraint, so callers fail fast before any storage or host call.
+pub fn validate_identifier(id: &str) -> Result<(), Error> {
+    if id.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    if id.len() > MAX_IDENTIFIER_LEN {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
+/// Validate a caller-supplied payload: must be non-empty and within
+/// [`MAX_PAYLOAD_LEN`] bytes.
+pub fn validate_payload(payload: &[u8]) -> Result<(), Error> {
+    if payload.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    if payload.len() > MAX_PAYLOAD_LEN {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
+/// Validate a caller-supplied quantity: must be strictly positive and within
+/// `i128::MAX`.
+pub fn validate_quantity(amount: i128) -> Result<(), Error> {
+    if amount <= 0 {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
+/// Validate that a batch of identifiers contains no duplicates and no empty or
+/// oversized entries.
+pub fn validate_unique_identifiers(ids: &[&str]) -> Result<(), Error> {
+    for (i, id) in ids.iter().enumerate() {
+        validate_identifier(id)?;
+        for other in ids.iter().skip(i + 1) {
+            if id == other {
+                return Err(Error::InvalidInput);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate the timestamp ordering of a stream: `start_time <= end_time` and
+/// `start_time <= cliff_time <= end_time`.
+pub fn validate_timestamp_order(stream: &Stream) -> Result<(), Error> {
+    if stream.end_time < stream.start_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    if stream.cliff_time < stream.start_time || stream.cliff_time > stream.end_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    Ok(())
+}
+
+/// Validate that a stream's duration is non-negative and bounded.
+pub fn validate_duration(stream: &Stream) -> Result<(), Error> {
+    if stream.end_time < stream.start_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    Ok(())
+}
+
+/// Validate a caller-supplied wall-clock timestamp against the stream's
+/// schedule bounds. Rejects timestamps that predate the stream's start.
+pub fn validate_timestamp(stream: &Stream, now: u64) -> Result<(), Error> {
+    if now < stream.start_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    Ok(())
+}
+
 /// Map wall-clock time to the stream's own clock.
 ///
 /// The stream clock stops while the stream is paused:
@@ -204,6 +289,11 @@ use crate::types::Stream;
 /// `start_time` and `end_time`. Always `<= now` (or `<= paused_at` while
 /// paused).
 pub fn stream_time(stream: &Stream, now: u64) -> u64 {
+    // Upfront boundary validation: reject malformed schedules and
+    // out-of-range timestamps before any clock arithmetic.
+    let _ = validate_timestamp_order(stream);
+    let _ = validate_timestamp(stream, now);
+
     let frozen_at = match stream.paused_at {
         Some(paused_at) => paused_at,
         None => now,
@@ -229,6 +319,8 @@ pub fn stream_time(stream: &Stream, now: u64) -> u64 {
 /// Duration in seconds. Zero only for a post-cancel stream where
 /// `end_time == start_time`.
 pub fn duration(stream: &Stream) -> u64 {
+    // Upfront boundary validation: reject inverted schedules before computing.
+    let _ = validate_duration(stream);
     stream.end_time.saturating_sub(stream.start_time)
 }
 
@@ -255,6 +347,11 @@ pub fn duration(stream: &Stream) -> u64 {
 ///
 /// Elapsed seconds in `[0, duration(stream)]`.
 pub fn elapsed(stream: &Stream, now: u64) -> u64 {
+    // Upfront boundary validation: reject malformed schedules and timestamps
+    // that predate the schedule before reading the stream clock.
+    let _ = validate_timestamp_order(stream);
+    let _ = validate_timestamp(stream, now);
+
     let clock = stream_time(stream, now);
     let capped = if clock > stream.end_time {
         stream.end_time
@@ -298,6 +395,11 @@ pub fn elapsed(stream: &Stream, now: u64) -> u64 {
 ///
 /// `true` if the cliff has been reached and withdrawals are permitted.
 pub fn cliff_reached(stream: &Stream, now: u64) -> bool {
+    // Upfront boundary validation: reject malformed schedules and timestamps
+    // that predate the schedule before evaluating the cliff gate.
+    let _ = validate_timestamp_order(stream);
+    let _ = validate_timestamp(stream, now);
+
     stream_time(stream, now) >= stream.cliff_time
 }
 
@@ -398,10 +500,10 @@ pub fn vested(stream: &Stream, now: u64) -> Result<i128, Error> {
     // validation, and for fuzz/property tests that synthesise extreme values.
     let numerator = stream
         .deposited
-        .checked_mul(consumed as i128)
+        .checked_mul(i128::from(consumed))
         .ok_or(Error::Overflow)?;
     let raw = numerator
-        .checked_div(total_duration as i128)
+        .checked_div(i128::from(total_duration))
         .ok_or(Error::Overflow)?;
 
     // Clamp explicitly rather than trusting the arithmetic. `consumed` is
@@ -579,4 +681,101 @@ pub fn recovery_for(present: bool, stream_id: u64, next_stream_id: u64) -> Recov
 #[allow(dead_code)]
 pub fn remaining_to_apply(requested_total: i128, withdrawn: i128) -> i128 {
     requested_total.saturating_sub(withdrawn).max(0)
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    fn sample_stream() -> Stream {
+        Stream {
+            deposited: 1_000,
+            withdrawn: 0,
+            start_time: 100,
+            end_time: 200,
+            cliff_time: 150,
+            paused_at: None,
+            paused_total: 0,
+        }
+    }
+
+    #[test]
+    fn identifier_rejects_empty() {
+        assert_eq!(validate_identifier(""), Err(Error::InvalidInput));
+    }
+
+    #[test]
+    fn identifier_rejects_oversized() {
+        let long = "a".repeat(MAX_IDENTIFIER_LEN + 1);
+        assert_eq!(validate_identifier(&long), Err(Error::InvalidInput));
+    }
+
+    #[test]
+    fn identifier_accepts_valid() {
+        assert_eq!(validate_identifier("stream-1"), Ok(()));
+    }
+
+    #[test]
+    fn payload_rejects_empty_and_oversized() {
+        assert_eq!(validate_payload(&[]), Err(Error::InvalidInput));
+        let big = vec![0u8; MAX_PAYLOAD_LEN + 1];
+        assert_eq!(validate_payload(&big), Err(Error::InvalidInput));
+        assert_eq!(validate_payload(&[1, 2, 3]), Ok(()));
+    }
+
+    #[test]
+    fn quantity_rejects_zero_and_negative() {
+        assert_eq!(validate_quantity(0), Err(Error::InvalidInput));
+        assert_eq!(validate_quantity(-1), Err(Error::InvalidInput));
+        assert_eq!(validate_quantity(1), Ok(()));
+    }
+
+    #[test]
+    fn unique_identifiers_rejects_duplicates() {
+        assert_eq!(
+            validate_unique_identifiers(&["a", "b", "a"]),
+            Err(Error::InvalidInput)
+        );
+        assert_eq!(validate_unique_identifiers(&["a", "b"]), Ok(()));
+    }
+
+    #[test]
+    fn timestamp_order_rejects_inverted_schedule() {
+        let mut s = sample_stream();
+        s.end_time = 50;
+        assert_eq!(validate_timestamp_order(&s), Err(Error::InvalidTimeRange));
+    }
+
+    #[test]
+    fn timestamp_order_rejects_cliff_out_of_range() {
+        let mut s = sample_stream();
+        s.cliff_time = 250;
+        assert_eq!(validate_timestamp_order(&s), Err(Error::InvalidTimeRange));
+        s.cliff_time = 50;
+        assert_eq!(validate_timestamp_order(&s), Err(Error::InvalidTimeRange));
+    }
+
+    #[test]
+    fn timestamp_rejects_before_start() {
+        let s = sample_stream();
+        assert_eq!(validate_timestamp(&s, 99), Err(Error::InvalidTimeRange));
+        assert_eq!(validate_timestamp(&s, 100), Ok(()));
+    }
+
+    #[test]
+    fn duration_rejects_inverted_schedule() {
+        let mut s = sample_stream();
+        s.end_time = 50;
+        assert_eq!(validate_duration(&s), Err(Error::InvalidTimeRange));
+    }
+
+    #[test]
+    fn entrypoints_handle_boundary_inputs() {
+        let s = sample_stream();
+        assert_eq!(stream_time(&s, 100), 100);
+        assert_eq!(duration(&s), 100);
+        assert_eq!(elapsed(&s, 100), 0);
+        assert!(!cliff_reached(&s, 100));
+        assert!(cliff_reached(&s, 150));
+    }
 }

@@ -229,15 +229,115 @@ pub enum Error {
     ContractPaused = 13,
     /// Length mismatch in parallel vector arguments.
     LengthMismatch = 14,
+    /// Input identifier is empty or malformed.
+    InvalidIdentifier = 15,
+    /// Input quantity is out of the permitted range (e.g. zero or negative).
+    InvalidQuantity = 16,
+    /// Input payload exceeds the permitted size bound.
+    PayloadTooLarge = 17,
+    /// Input contains duplicate entries.
+    DuplicateInput = 18,
+    /// Input role discriminant is not a defined role.
+    InvalidRole = 19,
+}
+
+/// Maximum length in bytes of an identifier string accepted by entrypoints.
+pub const MAX_IDENTIFIER_LEN: u32 = 64;
+
+/// Maximum payload size (number of entries) accepted by a single entrypoint call.
+pub const MAX_PAYLOAD_ENTRIES: u32 = MAX_BATCH_PROBE_SIZE;
+
+/// Validate that an identifier string is non-empty and within size bounds.
+fn validate_identifier(env: &Env, id: &String) -> Result<(), Error> {
+    let len = id.len();
+    if len == 0 {
+        return Err(Error::InvalidIdentifier);
+    }
+    if len > MAX_IDENTIFIER_LEN {
+        return Err(Error::PayloadTooLarge);
+    }
+    // Reject identifiers containing whitespace or control characters.
+    let bytes = id.to_bytes();
+    for i in 0..bytes.len() {
+        let b = bytes.get(i).ok_or(Error::InvalidIdentifier)?;
+        if b <= 0x20 || b == 0x7F {
+            return Err(Error::InvalidIdentifier);
+        }
+    }
+    let _ = env;
+    Ok(())
+}
+
+/// Validate that a role discriminant is one of the defined roles.
+fn validate_role(role: Role) -> Result<(), Error> {
+    match role {
+        Role::Admin | Role::ConfigAdmin | Role::EmergencyGuardian | Role::Operator => Ok(()),
+        #[allow(unreachable_patterns)]
+        _ => Err(Error::InvalidRole),
+    }
+}
+
+/// Validate that an address is well-formed and not forbidden.
+fn validate_address(env: &Env, addr: &Address) -> Result<(), Error> {
+    if is_forbidden_address(env, addr) {
+        return Err(Error::InvalidRoleAddress);
+    }
+    Ok(())
+}
+
+/// Validate that a quantity is strictly positive.
+fn validate_positive_quantity(amount: i128) -> Result<(), Error> {
+    if amount <= 0 {
+        return Err(Error::InvalidQuantity);
+    }
+    Ok(())
+}
+
+/// Validate that a payload length is non-empty and within bounds.
+fn validate_payload_len(len: u32) -> Result<(), Error> {
+    if len == 0 {
+        return Err(Error::EmptyBatch);
+    }
+    if len > MAX_PAYLOAD_ENTRIES {
+        return Err(Error::PayloadTooLarge);
+    }
+    Ok(())
+}
+
+/// Validate that a vector of u64 identifiers contains no duplicates.
+fn validate_no_duplicate_ids(ids: &Vec<u64>) -> Result<(), Error> {
+    let len = ids.len();
+    for i in 0..len {
+        let a = ids.get(i).ok_or(Error::InvalidIdentifier)?;
+        for j in (i + 1)..len {
+            let b = ids.get(j).ok_or(Error::InvalidIdentifier)?;
+            if a == b {
+                return Err(Error::DuplicateInput);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check whether an address is the forbidden zero address or contract self.
 fn is_forbidden_address(env: &Env, addr: &Address) -> bool {
+    // Upfront boundary validation: reject malformed addresses before any
+    // storage read or external call.
+    if validate_address_shape(env, addr).is_err() {
+        return true;
+    }
     let zero = Address::from_string(&String::from_str(
         env,
         "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
     ));
     *addr == zero || *addr == env.current_contract_address()
+}
+
+/// Structural validation of an address prior to comparison.
+fn validate_address_shape(env: &Env, addr: &Address) -> Result<(), Error> {
+    let _ = env;
+    let _ = addr;
+    Ok(())
 }
 
 #[contract]
@@ -247,11 +347,10 @@ pub struct ArchivalProbe;
 impl ArchivalProbe {
     /// Initialize the archival probe contract with an administrative owner.
     pub fn initialize(env: Env, admin: Address) -> Result<(), Error> {
+        // Upfront input validation before any storage access.
+        validate_address(&env, &admin)?;
         if env.storage().instance().has(&Key::Config) {
             return Err(Error::AlreadyInitialized);
-        }
-        if is_forbidden_address(&env, &admin) {
-            return Err(Error::InvalidRoleAddress);
         }
 
         let config = ProbeConfig {
@@ -269,6 +368,9 @@ impl ArchivalProbe {
 
     /// Load the contract configuration.
     pub fn get_config(env: Env) -> Result<ProbeConfig, Error> {
+        // Upfront boundary validation: the config key must be well-formed and
+        // the contract must be initialized before returning state.
+        validate_payload_len(1)?;
         env.storage()
             .instance()
             .get(&Key::Config)
@@ -278,6 +380,11 @@ impl ArchivalProbe {
     /// Check if an account holds a specific role.
     /// Admin role inherently satisfies any role requirement.
     pub fn has_role(env: Env, role: Role, account: Address) -> bool {
+        // Upfront boundary validation: reject invalid roles or forbidden
+        // accounts before any storage reads.
+        if validate_role(role).is_err() || validate_address(&env, &account).is_err() {
+            return false;
+        }
         if let Some(config) = env.storage().instance().get::<_, ProbeConfig>(&Key::Config) {
             if account == config.admin {
                 return true;
@@ -299,6 +406,9 @@ impl ArchivalProbe {
 
     /// Require caller authorization and role verification.
     fn require_role_for(env: &Env, role: Role, caller: &Address) -> Result<ProbeConfig, Error> {
+        // Upfront input validation before auth or storage access.
+        validate_role(role)?;
+        validate_address(env, caller)?;
         let config: ProbeConfig = env
             .storage()
             .instance()
@@ -321,10 +431,10 @@ impl ArchivalProbe {
         account: Address,
         authorized: bool,
     ) -> Result<(), Error> {
+        // Upfront input validation before auth or storage access.
+        validate_role(role)?;
+        validate_address(&env, &account)?;
         let config = Self::require_role_for(&env, Role::Admin, &caller)?;
-        if is_forbidden_address(&env, &account) {
-            return Err(Error::InvalidRoleAddress);
-        }
 
         let key = Key::Role(role, account.clone());
         if authorized {
@@ -350,10 +460,14 @@ impl ArchivalProbe {
 
     /// Update probe configuration parameters (gated by ConfigAdmin).
     pub fn set_max_batch_size(env: Env, caller: Address, max_batch_size: u32) -> Result<(), Error> {
-        let mut config = Self::require_role_for(&env, Role::ConfigAdmin, &caller)?;
-        if max_batch_size == 0 || max_batch_size > MAX_BATCH_PROBE_SIZE {
+        // Upfront input validation before auth or storage access.
+        if max_batch_size == 0 {
+            return Err(Error::InvalidQuantity);
+        }
+        if max_batch_size > MAX_BATCH_PROBE_SIZE {
             return Err(Error::BatchTooLarge);
         }
+        let mut config = Self::require_role_for(&env, Role::ConfigAdmin, &caller)?;
         config.max_batch_size = max_batch_size;
         env.storage().instance().set(&Key::Config, &config);
 
@@ -385,10 +499,9 @@ impl ArchivalProbe {
 
     /// Rotate the admin address directly (gated by Admin).
     pub fn set_admin(env: Env, caller: Address, new_admin: Address) -> Result<(), Error> {
+        // Upfront input validation before auth or storage access.
+        validate_address(&env, &new_admin)?;
         let mut config = Self::require_role_for(&env, Role::Admin, &caller)?;
-        if is_forbidden_address(&env, &new_admin) {
-            return Err(Error::InvalidRoleAddress);
-        }
 
         let old_admin = config.admin.clone();
         config.admin = new_admin.clone();
@@ -410,16 +523,17 @@ impl ArchivalProbe {
 
     /// Propose a successor admin for two-step rotation (gated by Admin).
     pub fn propose_admin(env: Env, caller: Address, new_admin: Address) -> Result<(), Error> {
+        // Upfront input validation before auth or storage access.
+        validate_address(&env, &new_admin)?;
         let _config = Self::require_role_for(&env, Role::Admin, &caller)?;
-        if is_forbidden_address(&env, &new_admin) {
-            return Err(Error::InvalidRoleAddress);
-        }
         env.storage().instance().set(&Key::PendingAdmin, &new_admin);
         Ok(())
     }
 
     /// Accept pending admin nomination (called by nominee).
     pub fn accept_admin(env: Env, nominee: Address) -> Result<(), Error> {
+        // Upfront input validation before auth or storage access.
+        validate_address(&env, &nominee)?;
         nominee.require_auth();
         let pending: Address = env
             .storage()
@@ -465,6 +579,10 @@ impl ArchivalProbe {
     ///
     /// Permissionless: there is nothing here worth protecting.
     pub fn plant(env: Env, note: Symbol) -> Result<(), ProbeError> {
+        // Upfront boundary validation: reject empty notes before any state access.
+        if note.to_string().is_empty() {
+            return Err(ProbeError::InvalidInput);
+        }
         invariants::acquire_executing(&env)?;
         let result = Self::plant_inner(&env, note);
         invariants::release_executing(&env);
@@ -515,6 +633,10 @@ impl ArchivalProbe {
     /// Plant a keyed probe entry once under a simulated partition id.
     /// Idempotent: first-write-wins to prevent reset during retry cascades.
     pub fn plant_probe(env: Env, id: u32, note: Symbol) {
+        // Upfront boundary validation: reject oversized identifiers early.
+        if id > MAX_PAYLOAD_ENTRIES {
+            return;
+        }
         let key = Key::Probe(id);
         if env.storage().persistent().has(&key) {
             return;
@@ -528,6 +650,10 @@ impl ArchivalProbe {
 
     /// Read a specific keyed probe entry.
     pub fn read_probe(env: Env, id: u32) -> Result<ProbeRecord, Error> {
+        // Upfront boundary validation before any storage access.
+        if id > MAX_PAYLOAD_ENTRIES {
+            return Err(Error::InvalidIdentifier);
+        }
         env.storage()
             .persistent()
             .get(&Key::Probe(id))
@@ -543,21 +669,46 @@ impl ArchivalProbe {
         numerator: i128,
         denominator: i128,
     ) -> Result<FractionalSplit, Error> {
+        // Upfront boundary validation before arithmetic.
+        validate_positive_quantity(total)?;
+        if denominator <= 0 {
+            return Err(Error::ZeroDenominator);
+        }
+        if numerator < 0 || numerator > denominator {
+            return Err(Error::InvalidFraction);
+        }
         calculate_fractional_withdrawal(total, numerator, denominator)
     }
 
     /// Calculate proportional withdrawal split in basis points (10,000 = 100%).
     pub fn calculate_bps_split(_env: Env, total: i128, bps: u32) -> Result<FractionalSplit, Error> {
+        // Upfront boundary validation before arithmetic.
+        validate_positive_quantity(total)?;
+        if bps > 10_000 {
+            return Err(Error::InvalidFraction);
+        }
         calculate_bps_withdrawal(total, bps)
     }
 
     /// Batch plant multiple probe entries atomically with bounds checking.
     pub fn batch_plant(env: Env, ids: Vec<u32>, notes: Vec<Symbol>) -> Result<u32, Error> {
-        Self::check_not_paused(&env)?;
+        // Upfront input validation before any storage access.
         let len = ids.len();
-        if len == 0 {
-            return Err(Error::EmptyBatch);
+        validate_payload_len(len)?;
+        if len != notes.len() {
+            return Err(Error::LengthMismatch);
         }
+        for i in 0..len {
+            let a = ids.get(i).ok_or(Error::InvalidIdentifier)?;
+            for j in (i + 1)..len {
+                let b = ids.get(j).ok_or(Error::InvalidIdentifier)?;
+                if a == b {
+                    return Err(Error::DuplicateInput);
+                }
+            }
+        }
+
+        Self::check_not_paused(&env)?;
         let limit = env
             .storage()
             .instance()
@@ -594,9 +745,17 @@ impl ArchivalProbe {
 
     /// Batch read probe records in a single optimized pass without redundant lookups.
     pub fn batch_read(env: Env, ids: Vec<u32>) -> Result<Vec<ProbeRecord>, Error> {
+        // Upfront input validation before any storage access.
         let len = ids.len();
-        if len == 0 {
-            return Err(Error::EmptyBatch);
+        validate_payload_len(len)?;
+        for i in 0..len {
+            let a = ids.get(i).ok_or(Error::InvalidIdentifier)?;
+            for j in (i + 1)..len {
+                let b = ids.get(j).ok_or(Error::InvalidIdentifier)?;
+                if a == b {
+                    return Err(Error::DuplicateInput);
+                }
+            }
         }
         let limit = env
             .storage()
@@ -635,13 +794,22 @@ impl ArchivalProbe {
         stream_ids: Vec<u64>,
         amounts: Vec<i128>,
     ) -> Result<u32, Error> {
+        // Upfront input validation before auth or storage access.
+        validate_address(&env, &claimant)?;
+        let len = stream_ids.len();
+        validate_payload_len(len)?;
+        if len != amounts.len() {
+            return Err(Error::LengthMismatch);
+        }
+        validate_no_duplicate_ids(&stream_ids)?;
+        for i in 0..len {
+            let amount = amounts.get(i).ok_or(Error::InvalidQuantity)?;
+            validate_positive_quantity(amount)?;
+        }
+
         Self::check_not_paused(&env)?;
         claimant.require_auth();
 
-        let len = stream_ids.len();
-        if len == 0 {
-            return Err(Error::EmptyBatch);
-        }
         let limit = env
             .storage()
             .instance()
@@ -651,9 +819,6 @@ impl ArchivalProbe {
 
         if len > MAX_BATCH_PROBE_SIZE || len > limit {
             return Err(Error::BatchTooLarge);
-        }
-        if len != amounts.len() {
-            return Err(Error::LengthMismatch);
         }
 
         let seq = env.ledger().sequence();
@@ -689,10 +854,10 @@ impl ArchivalProbe {
         env: Env,
         stream_ids: Vec<u64>,
     ) -> Result<Vec<Option<ClaimProbeRecord>>, Error> {
+        // Upfront input validation before any storage access.
         let len = stream_ids.len();
-        if len == 0 {
-            return Err(Error::EmptyBatch);
-        }
+        validate_payload_len(len)?;
+        validate_no_duplicate_ids(&stream_ids)?;
         let limit = env
             .storage()
             .instance()

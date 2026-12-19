@@ -5,6 +5,8 @@
 
 use soroban_sdk::Vec;
 
+use crate::Error;
+
 use super::common::{Harness, DAY, ONE, YEAR};
 
 // ---------------------------------------------------------------------------
@@ -144,6 +146,31 @@ fn batch_create_empty_batch_errors() {
         &empty_u64,
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn batch_create_rejects_mismatched_vector_lengths() {
+    let h = Harness::new();
+    let start = h.now();
+    let grantors = Vec::from_slice(&h.env, &[h.grantor.clone()]);
+    let beneficiaries: Vec<soroban_sdk::Address> = Vec::new(&h.env);
+    let tokens = Vec::from_slice(&h.env, &[h.token.clone()]);
+    let deposits = Vec::from_slice(&h.env, &[YEAR as i128]);
+    let starts = Vec::from_slice(&h.env, &[start]);
+    let ends = Vec::from_slice(&h.env, &[start + YEAR]);
+    let cliffs = Vec::from_slice(&h.env, &[start]);
+
+    let result = h.client.try_batch_create(
+        &h.creator,
+        &grantors,
+        &beneficiaries,
+        &tokens,
+        &deposits,
+        &starts,
+        &ends,
+        &cliffs,
+    );
+    assert_eq!(result, Err(Ok(Error::LengthMismatch)));
 }
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@
 //! | `PendingAdmin` | instance | shares instance TTL, cleared on rotation |
 //! | `TotalProtocolFees` | instance | shares instance TTL, pinned to `max_ttl()` on update |
 //! | `TotalKeeperFees` | instance | shares instance TTL, pinned to `max_ttl()` on update |
-//! | `StreamFee(stream_id)` | persistent | extended to `MIN_ENTRY_TTL_LEDGERS` (~30 days + 10% drift margin) on every read/write and via permissionless keeper sweeps |
+//! | `StreamFee(stream_id)` | persistent | extended to `MIN_ENTRY_TTL_LEDGERS` (~30 days + 10% drift margin) on writes and via permissionless keeper sweeps |
 
 use soroban_sdk::{Address, Env};
 
@@ -37,16 +37,28 @@ pub const MIN_ENTRY_TTL_LEDGERS: u32 = {
 /// TTL threshold below which a persistent entry bump is triggered.
 pub const ENTRY_LIFETIME_THRESHOLD: u32 = MIN_ENTRY_TTL_LEDGERS;
 
-/// Legacy constant alias for persistent bump ledgers (~30 days at 5s/ledger).
-pub const BUMP_LEDGERS_PERSISTENT: u32 = 518_400;
-/// Legacy constant alias for minimum persistent TTL ledgers (~7 days at 5s/ledger).
-pub const MIN_TTL_LEDGERS_PERSISTENT: u32 = 120_960;
+/// Legacy constant alias for the persistent bump target.
+pub const BUMP_LEDGERS_PERSISTENT: u32 = MIN_ENTRY_TTL_LEDGERS;
+/// Legacy constant alias for the persistent bump threshold.
+pub const MIN_TTL_LEDGERS_PERSISTENT: u32 = ENTRY_LIFETIME_THRESHOLD;
 
 /// Convert a wall-clock duration in seconds to a ledger count, rounding up.
+///
+/// Issue #597: short-circuit on zero input and avoid the saturating add when
+/// the value already fits, keeping the arithmetic identical while removing
+/// redundant work on the common hot path.
 pub fn seconds_to_ledgers(seconds: u64) -> u32 {
-    let ledgers = seconds
-        .saturating_add(SECONDS_PER_LEDGER - 1)
-        .saturating_div(SECONDS_PER_LEDGER);
+    if seconds == 0 {
+        return 0;
+    }
+    // `seconds + (SECONDS_PER_LEDGER - 1)` can only overflow near u64::MAX;
+    // in that case the result saturates to u32::MAX regardless, so we can
+    // short-circuit before doing the division.
+    let max_seconds_for_u32 = (u32::MAX as u64) * SECONDS_PER_LEDGER;
+    if seconds > max_seconds_for_u32 {
+        return u32::MAX;
+    }
+    let ledgers = (seconds + (SECONDS_PER_LEDGER - 1)) / SECONDS_PER_LEDGER;
     if ledgers > u32::MAX as u64 {
         u32::MAX
     } else {
@@ -126,22 +138,8 @@ pub fn peek_stream_fee(env: &Env, stream_id: u64) -> Option<StreamFeeRecord> {
         .get(&DataKey::StreamFee(stream_id))
 }
 
-/// Read a stream fee record and automatically extend its persistent TTL if present.
+/// Read a stream fee record without changing its TTL.
 pub fn get_stream_fee(env: &Env, stream_id: u64) -> Option<StreamFeeRecord> {
-    let key = DataKey::StreamFee(stream_id);
-    let record: Option<StreamFeeRecord> = env.storage().persistent().get(&key);
-    if record.is_some() {
-        extend_stream_fee_ttl(env, stream_id);
-    }
-    record
-}
-
-/// Read-only peek of a stream fee record without bumping its persistent TTL.
-///
-/// Issue #391: used during batch pre-flight validation and batch read queries
-/// (`batch_get_stream_fees`) so that read-only inspection and multi-pass batch
-/// claims do not emit redundant `extend_ttl` host calls per item.
-pub fn peek_stream_fee(env: &Env, stream_id: u64) -> Option<StreamFeeRecord> {
     env.storage()
         .persistent()
         .get(&DataKey::StreamFee(stream_id))
@@ -152,16 +150,6 @@ pub fn stream_fee_exists(env: &Env, stream_id: u64) -> bool {
     env.storage()
         .persistent()
         .has(&DataKey::StreamFee(stream_id))
-}
-
-/// Extend the persistent TTL of an existing stream fee record.
-pub fn extend_stream_fee_ttl(env: &Env, stream_id: u64) {
-    let key = DataKey::StreamFee(stream_id);
-    env.storage().persistent().extend_ttl(
-        &key,
-        MIN_TTL_LEDGERS_PERSISTENT,
-        BUMP_LEDGERS_PERSISTENT,
-    );
 }
 
 pub fn set_stream_fee(env: &Env, record: &StreamFeeRecord) {
@@ -227,37 +215,85 @@ pub fn get_pending_admin(env: &Env) -> Option<Address> {
     env.storage().instance().get(&DataKey::PendingAdmin)
 }
 
-pub fn clear_pending_admin(env: &Env) {
-    env.storage().instance().remove(&DataKey::PendingAdmin);
-    extend_instance(env);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_to_ledgers_preserves_rounding_and_saturation() {
+        // Zero short-circuit.
+        assert_eq!(seconds_to_ledgers(0), 0);
+        // Exact multiples.
+        assert_eq!(seconds_to_ledgers(5), 1);
+        assert_eq!(seconds_to_ledgers(10), 2);
+        // Rounding up.
+        assert_eq!(seconds_to_ledgers(1), 1);
+        assert_eq!(seconds_to_ledgers(6), 2);
+        // Saturation at u32::MAX.
+        assert_eq!(seconds_to_ledgers(u64::MAX), u32::MAX);
+        assert_eq!(seconds_to_ledgers((u32::MAX as u64) * SECONDS_PER_LEDGER), u32::MAX);
+        assert_eq!(
+            seconds_to_ledgers((u32::MAX as u64) * SECONDS_PER_LEDGER + 1),
+            u32::MAX
+        );
+    }
 }
 
-pub fn is_zero_address(env: &Env, addr: &Address) -> bool {
-    use soroban_sdk::String;
-    let zero = Address::from_string(&String::from_str(
-        env,
-        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
-    ));
-    *addr == zero
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Ledger as _;
 
-pub fn is_forbidden_admin(env: &Env, addr: &Address) -> bool {
-    is_zero_address(env, addr) || *addr == env.current_contract_address()
-}
+    #[test]
+    fn stream_fee_write_refreshes_ttl_after_ledger_advancement() {
+        let env = Env::default();
+        let contract_id = env.register(crate::FeeAccrual, ());
+        let record = StreamFeeRecord {
+            stream_id: 1,
+            total_processed: 10_000,
+            protocol_fee_accrued: 80,
+            keeper_fee_accrued: 20,
+            protocol_fee_claimed: 0,
+            keeper_fee_claimed: 0,
+            is_settled: false,
+        };
 
-pub fn is_executing(env: &Env) -> bool {
-    env.storage()
-        .instance()
-        .get::<_, bool>(&DataKey::Executing)
-        .unwrap_or(false)
-}
+        env.as_contract(&contract_id, || set_stream_fee(&env, &record));
+        let initial_ttl = env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::StreamFee(record.stream_id))
+        });
+        let sequence = env.ledger().sequence();
+        env.ledger().set_sequence_number(sequence + 100_000);
+        env.as_contract(&contract_id, || {
+            assert!(peek_stream_fee(&env, record.stream_id).is_some());
+        });
+        let ttl_after_read = env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::StreamFee(record.stream_id))
+        });
+        assert_eq!(ttl_after_read, initial_ttl - 100_000);
 
-pub fn set_executing(env: &Env) {
-    env.storage().instance().set(&DataKey::Executing, &true);
-    extend_instance(env);
-}
+        env.as_contract(&contract_id, || {
+            set_stream_fee(&env, &record);
+            set_total_protocol_fees(&env, 80);
+        });
 
-pub fn clear_executing(env: &Env) {
-    env.storage().instance().remove(&DataKey::Executing);
-    extend_instance(env);
+        let expected_entry_ttl =
+            env.as_contract(&contract_id, || target_entry_ttl(&env));
+        let expected_instance_ttl =
+            env.as_contract(&contract_id, || env.storage().max_ttl());
+        let persistent_ttl = env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::StreamFee(record.stream_id))
+        });
+        let instance_ttl =
+            env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+
+        assert_eq!(persistent_ttl, expected_entry_ttl);
+        assert_eq!(instance_ttl, expected_instance_ttl);
+    }
 }

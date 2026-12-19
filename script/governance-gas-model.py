@@ -81,10 +81,31 @@ MAX_SIGNERS = 20
 MAX_CALLDATA_BYTES = 4_096
 MAX_PAGE_SIZE = 100
 PROPOSAL_SIGS = 10  # the scenario the issue asks about
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
 class ParseError(RuntimeError):
     """Raised when lib.rs cannot be parsed well enough to analyse."""
+
+
+def _validate_source(source: str) -> None:
+    """Reject empty, non-text, or oversized source payloads."""
+    if not isinstance(source, str):
+        raise ParseError("source must be a string")
+    if not source:
+        raise ParseError("source cannot be empty")
+    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise ParseError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+
+
+def _validate_function_name(name: str) -> None:
+    """Reject malformed function identifiers before regex parsing."""
+    if not isinstance(name, str):
+        raise ParseError("function name must be a string")
+    if not name:
+        raise ParseError("function name cannot be empty")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise ParseError(f"invalid function name: {name!r}")
 
 
 def strip_comments(source: str) -> str:
@@ -98,6 +119,7 @@ def strip_comments(source: str) -> str:
     line-by-line) so that a block comment opening and closing on one line is
     handled without duplicating output.
     """
+    _validate_source(source)
     out: list[str] = []
     i = 0
     n = len(source)
@@ -152,6 +174,8 @@ def extract_function(source: str, name: str) -> str:
     Works for free functions and `impl` methods alike, which is what lets the
     call graph span `approve` -> `load_proposal` -> `bump_proposal`.
     """
+    _validate_source(source)
+    _validate_function_name(name)
     match = re.search(rf"\bfn\s+{re.escape(name)}\s*(?:<[^>]*>)?\s*\(", source)
     if not match:
         raise ParseError(f"function `{name}` not found in lib.rs")
@@ -222,6 +246,7 @@ KEYWORDS = {
 
 
 def helper_names(source: str) -> set[str]:
+    _validate_source(source)
     return set(HELPER_RE.findall(source))
 
 

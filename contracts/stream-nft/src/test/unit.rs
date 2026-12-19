@@ -1,10 +1,25 @@
 //! Basic unit tests for the stream-nft contract.
 
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::Address;
+use soroban_sdk::{Address, String};
 
 use super::common::*;
 use crate::Error;
+
+#[test]
+fn address_boundary_helpers_reject_zero_and_contract_addresses() {
+    let h = Harness::new();
+    let zero = Address::from_string(&String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    assert!(crate::is_zero_address(&h.env, &zero));
+    assert!(crate::is_forbidden_address(&h.env, &zero));
+    assert!(crate::is_forbidden_address(&h.env, &h.contract_id));
+    assert!(!crate::is_zero_address(&h.env, &h.contract_id));
+    assert!(!crate::is_forbidden_address(&h.env, &h.user1));
+}
 
 #[test]
 fn test_init_and_metadata() {

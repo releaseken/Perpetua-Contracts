@@ -472,19 +472,281 @@ function decodeFromAbi(name: string, topics: RpcTopicValue[], value: RpcEventVal
   };
 }
 
+export type PerpetuaEventValidationErrorCode =
+  | "INVALID_EVENT_INPUT"
+  | "EMPTY_EVENT_NAME"
+  | "UNKNOWN_EVENT_NAME"
+  | "INVALID_TOPICS"
+  | "INVALID_PAYLOAD"
+  | "PAYLOAD_TOO_LARGE"
+  | "INVALID_HEX_PAYLOAD"
+  | "INVALID_QUANTITY"
+  | "QUANTITY_OUT_OF_RANGE"
+  | "DUPLICATE_ENTRY";
+
+export class PerpetuaEventValidationError extends Error {
+  readonly code: PerpetuaEventValidationErrorCode;
+  readonly constraint: string;
+
+  constructor(code: PerpetuaEventValidationErrorCode, constraint: string, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "PerpetuaEventValidationError";
+    this.code = code;
+    this.constraint = constraint;
+  }
+}
+
+export const MAX_EVENT_PAYLOAD_BYTES = 64 * 1024;
+export const MAX_EVENT_TOPICS = 32;
+export const MAX_EVENT_ENTRIES = 256;
+export const MAX_U64 = (1n << 64n) - 1n;
+export const MAX_U32 = (1n << 32n) - 1n;
+export const MIN_I128 = -(1n << 127n);
+export const MAX_I128 = (1n << 127n) - 1n;
+
+const HEX_PAYLOAD_PATTERN = /^(?:0x)?[0-9a-fA-F]*$/;
+
+function assertNonEmptyEventName(name: unknown, context: string): string {
+  if (typeof name !== "string" || name.trim().length === 0) {
+    throw new PerpetuaEventValidationError(
+      "EMPTY_EVENT_NAME",
+      "eventName.nonEmpty",
+      `${context}: event name must be a non-empty string`,
+    );
+  }
+  return name;
+}
+
+function assertKnownEventName(name: string, context: string): void {
+  if (!EVENT_NAMES.includes(name)) {
+    throw new PerpetuaEventValidationError(
+      "UNKNOWN_EVENT_NAME",
+      "eventName.known",
+      `${context}: unknown event name "${name}"`,
+    );
+  }
+}
+
+function assertValidTopics(topics: unknown, context: string): RpcTopicValue[] {
+  if (!Array.isArray(topics)) {
+    throw new PerpetuaEventValidationError(
+      "INVALID_TOPICS",
+      "topics.array",
+      `${context}: topics must be an array`,
+    );
+  }
+  if (topics.length > MAX_EVENT_TOPICS) {
+    throw new PerpetuaEventValidationError(
+      "PAYLOAD_TOO_LARGE",
+      `topics.length<=${MAX_EVENT_TOPICS}`,
+      `${context}: topics length ${topics.length} exceeds maximum of ${MAX_EVENT_TOPICS}`,
+    );
+  }
+  return topics as RpcTopicValue[];
+}
+
+function assertValidPayload(value: unknown, context: string): RpcEventValue {
+  if (value === null || value === undefined) {
+    throw new PerpetuaEventValidationError(
+      "INVALID_PAYLOAD",
+      "payload.nonNull",
+      `${context}: event payload must not be null or undefined`,
+    );
+  }
+  if (typeof value !== "object") {
+    throw new PerpetuaEventValidationError(
+      "INVALID_PAYLOAD",
+      "payload.object",
+      `${context}: event payload must be an object, array, or string`,
+    );
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value, (_key, val) => (typeof val === "bigint" ? val.toString() : val));
+  } catch {
+    throw new PerpetuaEventValidationError(
+      "INVALID_PAYLOAD",
+      "payload.serializable",
+      `${context}: event payload is not serializable`,
+    );
+  }
+  const byteLength = Buffer.byteLength(serialized ?? "", "utf8");
+  if (byteLength > MAX_EVENT_PAYLOAD_BYTES) {
+    throw new PerpetuaEventValidationError(
+      "PAYLOAD_TOO_LARGE",
+      `payload.bytes<=${MAX_EVENT_PAYLOAD_BYTES}`,
+      `${context}: payload size ${byteLength} bytes exceeds maximum of ${MAX_EVENT_PAYLOAD_BYTES}`,
+    );
+  }
+  return value as RpcEventValue;
+}
+
+function assertValidHexPayload(value: unknown, context: string): void {
+  if (typeof value !== "string") {
+    return;
+  }
+  if (!HEX_PAYLOAD_PATTERN.test(value)) {
+    throw new PerpetuaEventValidationError(
+      "INVALID_HEX_PAYLOAD",
+      "payload.hex",
+      `${context}: payload string is not a valid hex/byte encoding`,
+    );
+  }
+  const digits = value.startsWith("0x") ? value.slice(2) : value;
+  if (digits.length % 2 !== 0) {
+    throw new PerpetuaEventValidationError(
+      "INVALID_HEX_PAYLOAD",
+      "payload.hex.evenLength",
+      `${context}: hex payload must have an even number of digits`,
+    );
+  }
+}
+
+function assertBoundedQuantity(
+  value: unknown,
+  field: string,
+  min: bigint,
+  max: bigint,
+  context: string,
+): void {
+  if (value === undefined || value === null) {
+    return;
+  }
+  let numeric: bigint;
+  if (typeof value === "bigint") {
+    numeric = value;
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value) || !Number.isInteger(value)) {
+      throw new PerpetuaEventValidationError(
+        "INVALID_QUANTITY",
+        `${field}.integer`,
+        `${context}: ${field} must be a finite integer`,
+      );
+    }
+    numeric = BigInt(value);
+  } else if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    numeric = BigInt(value.trim());
+  } else {
+    throw new PerpetuaEventValidationError(
+      "INVALID_QUANTITY",
+      `${field}.type`,
+      `${context}: ${field} must be a bigint, integer number, or integer string`,
+    );
+  }
+  if (numeric < min || numeric > max) {
+    throw new PerpetuaEventValidationError(
+      "QUANTITY_OUT_OF_RANGE",
+      `${field}.range`,
+      `${context}: ${field} value ${numeric.toString()} is outside allowed range [${min.toString()}, ${max.toString()}]`,
+    );
+  }
+}
+
+function assertNoDuplicateEntries(entries: unknown, context: string): void {
+  if (!Array.isArray(entries)) {
+    return;
+  }
+  if (entries.length > MAX_EVENT_ENTRIES) {
+    throw new PerpetuaEventValidationError(
+      "PAYLOAD_TOO_LARGE",
+      `entries.length<=${MAX_EVENT_ENTRIES}`,
+      `${context}: entry count ${entries.length} exceeds maximum of ${MAX_EVENT_ENTRIES}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    let key: string;
+    try {
+      key = typeof entry === "object" && entry !== null
+        ? JSON.stringify(entry, (_k, v) => (typeof v === "bigint" ? v.toString() : v))
+        : String(entry);
+    } catch {
+      key = String(entry);
+    }
+    if (seen.has(key)) {
+      throw new PerpetuaEventValidationError(
+        "DUPLICATE_ENTRY",
+        "entries.unique",
+        `${context}: duplicate entry detected`,
+      );
+    }
+    seen.add(key);
+  }
+}
+
+function validateEventBoundary(
+  eventName: unknown,
+  topics: unknown,
+  value: unknown,
+  context: string,
+  options: { requireKnownName?: boolean } = {},
+): { eventName: string; topics: RpcTopicValue[]; value: RpcEventValue } {
+  const name = assertNonEmptyEventName(eventName, context);
+  if (options.requireKnownName) {
+    assertKnownEventName(name, context);
+  }
+  const validTopics = assertValidTopics(topics, context);
+  const validValue = assertValidPayload(value, context);
+  assertValidHexPayload(validValue, context);
+  assertNoDuplicateEntries(validTopics, context);
+  if (typeof validValue === "object" && validValue !== null && !Array.isArray(validValue)) {
+    const record = validValue as Record<string, unknown>;
+    assertNoDuplicateEntries(Object.keys(record), context);
+    assertBoundedQuantity(record.stream_id, "stream_id", 0n, MAX_U64, context);
+    assertBoundedQuantity(record.permissions, "permissions", 0n, MAX_U32, context);
+    assertBoundedQuantity(record.expires_at, "expires_at", 0n, MAX_U64, context);
+    assertBoundedQuantity(record.refunded, "refunded", MIN_I128, MAX_I128, context);
+    assertBoundedQuantity(record.vested, "vested", MIN_I128, MAX_I128, context);
+    assertBoundedQuantity(record.withdrawn, "withdrawn", MIN_I128, MAX_I128, context);
+    assertBoundedQuantity(record.end_time, "end_time", 0n, MAX_U64, context);
+  }
+  return { eventName: name, topics: validTopics, value: validValue };
+}
+
 export async function parsePerpetuaEvent(
   eventOrName: string | { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue },
   maybeTopics?: RpcTopicValue[],
   maybeValue?: RpcEventValue,
 ): Promise<PerpetuaEvent | undefined> {
-  const eventName = typeof eventOrName === "string" ? eventOrName : (eventOrName.name ?? "");
-  const topics = typeof eventOrName === "string" ? (maybeTopics ?? []) : (eventOrName.topics ?? []);
-  const value = typeof eventOrName === "string" ? (maybeValue ?? {}) : (eventOrName.data ?? eventOrName.value ?? {});
+  if (eventOrName === null || eventOrName === undefined) {
+    throw new PerpetuaEventValidationError(
+      "INVALID_EVENT_INPUT",
+      "eventOrName.nonNull",
+      "parsePerpetuaEvent: eventOrName must be a string or event object",
+    );
+  }
+  if (typeof eventOrName !== "string" && typeof eventOrName !== "object") {
+    throw new PerpetuaEventValidationError(
+      "INVALID_EVENT_INPUT",
+      "eventOrName.type",
+      "parsePerpetuaEvent: eventOrName must be a string or event object",
+    );
+  }
+
+  const rawEventName = typeof eventOrName === "string" ? eventOrName : (eventOrName.name ?? "");
+  const rawTopics = typeof eventOrName === "string" ? (maybeTopics ?? []) : (eventOrName.topics ?? []);
+  const rawValue = typeof eventOrName === "string" ? (maybeValue ?? {}) : (eventOrName.data ?? eventOrName.value ?? {});
+
+  const { eventName, topics, value } = validateEventBoundary(
+    rawEventName,
+    rawTopics,
+    rawValue,
+    "parsePerpetuaEvent",
+  );
+=======
+
+  interface ContractSpecEventParser {
+    parseEvent(
+      eventTopics: RpcTopicValue[],
+      eventValue: RpcEventValue,
+    ): { name?: string; data?: Record<string, unknown> } | undefined;
+  }
 
   const spec = await loadContractSpec();
   if (spec) {
     try {
-      const parsed = spec.parseEvent(topics as any, value as any) as { name?: string; data?: Record<string, unknown> } | undefined;
+      const parser = spec as unknown as ContractSpecEventParser;
+      const parsed = parser.parseEvent(topics, value);
       if (parsed && parsed.name && EVENT_NAMES.includes(parsed.name)) {
         return parsed as PerpetuaEvent;
       }
@@ -506,9 +768,13 @@ export function decodeDelegateGrantedEvent(event: { name?: string; topics?: RpcT
     return undefined;
   }
 
-  const eventName = event.name ?? "DelegateGranted";
-  const topics = event.topics ?? [];
-  const value = event.data ?? event.value ?? {};
+  const { eventName, topics, value } = validateEventBoundary(
+    event.name ?? "DelegateGranted",
+    event.topics ?? [],
+    event.data ?? event.value ?? {},
+    "decodeDelegateGrantedEvent",
+    { requireKnownName: true },
+  );
   const decoded = decodeFromAbi(eventName, topics, value);
 
   if (!decoded || decoded.name !== "DelegateGranted") {
@@ -527,9 +793,13 @@ export function decodeDelegateRevokedEvent(event: { name?: string; topics?: RpcT
     return undefined;
   }
 
-  const eventName = event.name ?? "DelegateRevoked";
-  const topics = event.topics ?? [];
-  const value = event.data ?? event.value ?? {};
+  const { eventName, topics, value } = validateEventBoundary(
+    event.name ?? "DelegateRevoked",
+    event.topics ?? [],
+    event.data ?? event.value ?? {},
+    "decodeDelegateRevokedEvent",
+    { requireKnownName: true },
+  );
   const decoded = decodeFromAbi(eventName, topics, value);
 
   if (!decoded || decoded.name !== "DelegateRevoked") {
@@ -548,9 +818,13 @@ export function decodeCancelledEvent(event: { name?: string; topics?: RpcTopicVa
     return undefined;
   }
 
-  const eventName = event.name ?? "Cancelled";
-  const topics = event.topics ?? [];
-  const value = event.data ?? event.value ?? {};
+  const { eventName, topics, value } = validateEventBoundary(
+    event.name ?? "Cancelled",
+    event.topics ?? [],
+    event.data ?? event.value ?? {},
+    "decodeCancelledEvent",
+    { requireKnownName: true },
+  );
   const decoded = decodeFromAbi(eventName, topics, value);
 
   if (!decoded || decoded.name !== "Cancelled") {

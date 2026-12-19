@@ -122,9 +122,8 @@ pub const MIN_STREAM_TTL_LEDGERS: u32 = ((TTL_BUFFER_SECONDS
 ///
 /// Saturates at `u32::MAX`; callers clamp to the network maximum anyway.
 pub fn seconds_to_ledgers(seconds: u64) -> u32 {
-    let ledgers = seconds
-        .saturating_add(SECONDS_PER_LEDGER - 1)
-        .saturating_div(SECONDS_PER_LEDGER);
+    let ledgers = seconds / SECONDS_PER_LEDGER
+        + u64::from(seconds % SECONDS_PER_LEDGER != 0);
     if ledgers > u32::MAX as u64 {
         u32::MAX
     } else {

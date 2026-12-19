@@ -245,6 +245,48 @@ class TestStripComments:
     def test_trailing_comment_is_removed(self):
         assert adc.strip_comments("let x = 1; // set x").strip() == "let x = 1;"
 
+    def test_non_string_source_has_a_deterministic_error(self):
+        with pytest.raises(adc.InputValidationError) as exc:
+            adc.strip_comments(None)
+        assert exc.value.code == "E_SOURCE_TYPE"
+        assert str(exc.value) == "E_SOURCE_TYPE: strip_comments source must be str, got NoneType"
+
+
+class TestInputBoundaries:
+    def test_snake_case_rejects_non_string_identifiers(self):
+        with pytest.raises(adc.InputValidationError) as exc:
+            adc.snake_case(None)
+        assert exc.value.code == "E_IDENTIFIER_TYPE"
+
+    def test_snake_case_rejects_empty_and_malformed_identifiers(self):
+        cases = [
+            ("", "E_IDENTIFIER_EMPTY"),
+            ("1Invalid", "E_IDENTIFIER_FORMAT"),
+            ("Not-An-Identifier", "E_IDENTIFIER_FORMAT"),
+        ]
+        for value, code in cases:
+            with pytest.raises(adc.InputValidationError) as exc:
+                adc.snake_case(value)
+            assert exc.value.code == code
+
+    def test_extract_events_rejects_duplicate_event_names(self):
+        source = EVENTS_RS + "\n#[contractevent]\npub struct StreamCreated {}\n"
+        with pytest.raises(adc.InputValidationError) as exc:
+            adc.extract_events(source)
+        assert exc.value.code == "E_DUPLICATE_EVENT"
+
+    def test_extract_public_constants_rejects_duplicate_names(self):
+        source = LIB_RS + "pub const MAX_BATCH_SIZE: u32 = 32;\n"
+        with pytest.raises(adc.InputValidationError) as exc:
+            adc.extract_public_constants(source)
+        assert exc.value.code == "E_DUPLICATE_CONSTANT"
+
+    def test_extractors_reject_non_string_sources(self):
+        for extractor in (adc.extract_events, adc.extract_public_constants):
+            with pytest.raises(adc.InputValidationError) as exc:
+                extractor(None)
+            assert exc.value.code == "E_SOURCE_TYPE"
+
 
 class TestExtractConstants:
     def test_values_are_captured_and_whitespace_normalised(self):

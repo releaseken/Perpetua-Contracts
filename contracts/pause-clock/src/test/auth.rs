@@ -4,6 +4,61 @@
 
 use super::common::Harness;
 
+#[test]
+fn init_rejects_forbidden_addresses_before_initialized_state_check() {
+    let h = Harness::new();
+    let zero = soroban_sdk::Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    let invalid_admin = h
+        .client
+        .try_init(&zero, &h.stream_contract)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(invalid_admin, crate::Error::InvalidNewAdmin);
+
+    let contract_admin = h
+        .client
+        .try_init(&h.contract_id, &h.stream_contract)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(contract_admin, crate::Error::InvalidNewAdmin);
+
+    let invalid_stream_contract = h.client.try_init(&h.admin, &zero).unwrap_err().unwrap();
+    assert_eq!(invalid_stream_contract, crate::Error::InvalidStreamContract);
+
+    let contract_stream = h
+        .client
+        .try_init(&h.admin, &h.contract_id)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(contract_stream, crate::Error::InvalidStreamContract);
+}
+
+#[test]
+fn stream_entrypoints_reject_zero_caller_before_auth_or_storage_access() {
+    let h = Harness::new();
+    let zero = soroban_sdk::Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    let pause_error = h.client.try_record_pause(&zero).unwrap_err().unwrap();
+    assert_eq!(pause_error, crate::Error::CallerNotStreamContract);
+
+    let resume_error = h.client.try_record_resume(&zero).unwrap_err().unwrap();
+    assert_eq!(resume_error, crate::Error::CallerNotStreamContract);
+
+    let settle_error = h
+        .client
+        .try_settle_stream_total(&zero, &0, &0)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(settle_error, crate::Error::CallerNotStreamContract);
+}
+
 // ---------------------------------------------------------------------------
 // record_pause / record_resume
 // ---------------------------------------------------------------------------

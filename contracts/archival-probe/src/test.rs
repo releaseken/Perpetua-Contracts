@@ -851,6 +851,144 @@ fn bft_byzantine_malformed_batch_defenses() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Strict Input Boundary Validation Tests (#572)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_is_forbidden_address_boundary_validation() {
+    let h = TestHarness::new();
+
+    // Empty identifier rejected before any state read
+    assert_eq!(
+        h.client
+            .try_is_forbidden_address(&soroban_sdk::String::from_str(&h.env, ""))
+            .unwrap_err()
+            .unwrap(),
+        Error::EmptyIdentifier
+    );
+
+    // Oversized identifier rejected
+    let oversized = "a".repeat(MAX_IDENTIFIER_LEN + 1);
+    assert_eq!(
+        h.client
+            .try_is_forbidden_address(&soroban_sdk::String::from_str(&h.env, &oversized))
+            .unwrap_err()
+            .unwrap(),
+        Error::IdentifierTooLong
+    );
+
+    // Malformed identifier (invalid characters) rejected
+    assert_eq!(
+        h.client
+            .try_is_forbidden_address(&soroban_sdk::String::from_str(&h.env, "bad addr!"))
+            .unwrap_err()
+            .unwrap(),
+        Error::MalformedIdentifier
+    );
+
+    // Valid identifier succeeds and does not mutate config
+    let config_before = h.client.get_config();
+    assert!(!h
+        .client
+        .is_forbidden_address(&soroban_sdk::String::from_str(&h.env, "GABC123")));
+    let config_after = h.client.get_config();
+    assert_eq!(config_before.admin, config_after.admin);
+    assert_eq!(config_before.max_batch_size, config_after.max_batch_size);
+    assert_eq!(config_before.paused, config_after.paused);
+}
+
+#[test]
+fn test_initialize_boundary_validation() {
+    // Zero address rejected
+    let h = TestHarness::new_uninitialized();
+    let zero = Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+    assert_eq!(
+        h.client.try_initialize(&zero).unwrap_err().unwrap(),
+        Error::InvalidRoleAddress
+    );
+
+    // Contract self address rejected
+    assert_eq!(
+        h.client
+            .try_initialize(&h.contract_id)
+            .unwrap_err()
+            .unwrap(),
+        Error::InvalidRoleAddress
+    );
+
+    // Failed initialization must not mutate state: get_config still fails
+    assert_eq!(
+        h.client.try_get_config().unwrap_err().unwrap(),
+        Error::NotInitialized
+    );
+
+    // Duplicate initialization rejected
+    let h2 = TestHarness::new();
+    assert_eq!(
+        h2.client.try_initialize(&h2.admin).unwrap_err().unwrap(),
+        Error::AlreadyInitialized
+    );
+}
+
+#[test]
+fn test_get_config_boundary_validation() {
+    // Uninitialized contract fails fast with deterministic error
+    let h = TestHarness::new_uninitialized();
+    assert_eq!(
+        h.client.try_get_config().unwrap_err().unwrap(),
+        Error::NotInitialized
+    );
+
+    // Initialized contract returns config without mutation
+    let h2 = TestHarness::new();
+    let cfg = h2.client.get_config();
+    assert_eq!(cfg.admin, h2.admin);
+    assert_eq!(cfg.max_batch_size, DEFAULT_MAX_BATCH_SIZE);
+    assert!(!cfg.paused);
+}
+
+#[test]
+fn test_has_role_boundary_validation() {
+    let h = TestHarness::new();
+
+    // Zero address rejected for has_role
+    let zero = Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+    assert_eq!(
+        h.client
+            .try_has_role(&Role::Admin, &zero)
+            .unwrap_err()
+            .unwrap(),
+        Error::InvalidRoleAddress
+    );
+
+    // Contract self address rejected for has_role
+    assert_eq!(
+        h.client
+            .try_has_role(&Role::Admin, &h.contract_id)
+            .unwrap_err()
+            .unwrap(),
+        Error::InvalidRoleAddress
+    );
+
+    // Valid role/address queries succeed deterministically
+    assert!(h.client.has_role(&Role::Admin, &h.admin));
+    assert!(!h.client.has_role(&Role::Operator, &h.stranger));
+
+    // Duplicate role grants are idempotent and do not corrupt state
+    h.client
+        .set_role(&h.admin, &Role::Operator, &h.operator, &true);
+    h.client
+        .set_role(&h.admin, &Role::Operator, &h.operator, &true);
+    assert!(h.client.has_role(&Role::Operator, &h.operator));
+}
+
 #[cfg(test)]
 mod fuzz {
     use super::*;

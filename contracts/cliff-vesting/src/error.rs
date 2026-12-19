@@ -75,4 +75,109 @@ pub enum Error {
     // --- Configuration ---
     /// A configuration value was out of its valid range.
     InvalidConfig = 25,
+    /// Parallel batch vectors have mismatched lengths.
+    LengthMismatch = 26,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variant paired with its ABI-stable discriminant.
+    const ALL_VARIANTS: [(Error, u32); 25] = [
+        (Error::NotInitialized, 1),
+        (Error::AlreadyInitialized, 2),
+        (Error::Unauthorized, 3),
+        (Error::InvalidRoleAddress, 4),
+        (Error::NoPendingAdmin, 5),
+        (Error::InvalidTimeRange, 6),
+        (Error::InvalidCliff, 7),
+        (Error::InvalidDeposit, 8),
+        (Error::DepositTooSmall, 9),
+        (Error::SelfVest, 10),
+        (Error::Overflow, 11),
+        (Error::ScheduleIdOverflow, 12),
+        (Error::ScheduleNotFound, 13),
+        (Error::ScheduleTerminated, 14),
+        (Error::ScheduleDepleted, 15),
+        (Error::NothingToWithdraw, 16),
+        (Error::InsufficientWithdrawable, 17),
+        (Error::InvalidAmount, 18),
+        (Error::TokenTransferFailed, 19),
+        (Error::TokenMissing, 20),
+        (Error::EmptyBatch, 21),
+        (Error::BatchTooLarge, 22),
+        (Error::DuplicateScheduleId, 23),
+        (Error::MalformedScheduleId, 24),
+        (Error::InvalidConfig, 25),
+    ];
+
+    #[test]
+    fn discriminants_are_stable_and_contiguous() {
+        for (variant, expected) in ALL_VARIANTS.iter() {
+            assert_eq!(*variant as u32, *expected);
+        }
+    }
+
+    #[test]
+    fn discriminants_start_at_one_and_never_zero() {
+        // Zero is reserved so an uninitialized/default value is never a valid error.
+        assert_eq!(Error::NotInitialized as u32, 1);
+        for (variant, _) in ALL_VARIANTS.iter() {
+            assert_ne!(*variant as u32, 0);
+        }
+    }
+
+    #[test]
+    fn discriminants_are_unique() {
+        for (i, (a, _)) in ALL_VARIANTS.iter().enumerate() {
+            for (b, _) in ALL_VARIANTS.iter().skip(i + 1) {
+                assert_ne!(a as u32, b as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn discriminants_are_strictly_increasing() {
+        let mut prev = 0u32;
+        for (variant, _) in ALL_VARIANTS.iter() {
+            let d = *variant as u32;
+            assert!(d > prev, "discriminant {d} must exceed {prev}");
+            prev = d;
+        }
+    }
+
+    #[test]
+    fn equality_and_copy_semantics() {
+        let a = Error::InvalidCliff;
+        let b = a;
+        assert_eq!(a, b);
+        assert_eq!(a, Error::InvalidCliff);
+        assert_ne!(a, Error::InvalidTimeRange);
+    }
+
+    #[test]
+    fn distinct_variants_are_not_equal() {
+        for (i, (a, _)) in ALL_VARIANTS.iter().enumerate() {
+            for (b, _) in ALL_VARIANTS.iter().skip(i + 1) {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn debug_formatting_is_non_empty() {
+        for (variant, _) in ALL_VARIANTS.iter() {
+            let s = format!("{variant:?}");
+            assert!(!s.is_empty());
+        }
+    }
+
+    #[test]
+    fn boundary_variants_round_trip() {
+        // First and last variants are the ABI boundaries.
+        assert_eq!(Error::NotInitialized as u32, 1);
+        assert_eq!(Error::InvalidConfig as u32, 25);
+        assert_eq!(ALL_VARIANTS.len(), 25);
+    }
 }

@@ -32,8 +32,18 @@ SCRIPT_DOC_TARGETS = {
 }
 
 
+def _validate_source(source: str, function_name: str) -> None:
+    """Reject non-text input before a source parser processes it."""
+    if not isinstance(source, str):
+        raise TypeError(
+            f"{function_name}() source must be a string, "
+            f"got {type(source).__name__}"
+        )
+
+
 def extract_contractimpl_pub_fns(source: str) -> list[str]:
     """Extract public function names from #[contractimpl] blocks."""
+    _validate_source(source, "extract_contractimpl_pub_fns")
     fns = []
     in_block = False
     for line in source.splitlines():
@@ -52,6 +62,7 @@ def extract_contractimpl_pub_fns(source: str) -> list[str]:
 
 def extract_error_variants(source: str) -> dict[str, int]:
     """Extract ContractError variants with their explicit discriminants."""
+    _validate_source(source, "extract_error_variants")
     variants = {}
     current_discriminant = 0
     for line in source.splitlines():
@@ -72,6 +83,7 @@ def extract_error_variants(source: str) -> dict[str, int]:
 
 def extract_constants(source: str) -> dict[str, str]:
     """Extract public const declarations."""
+    _validate_source(source, "extract_constants")
     constants = {}
     # Match patterns like: pub const NAME: TYPE = VALUE;
     pattern = r"pub\s+const\s+(\w+)\s*:\s*\w+\s*=\s*([^;]+);"

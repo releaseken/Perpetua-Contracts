@@ -57,3 +57,20 @@ fn executing_flag_cleared_on_inner_failure() {
     let res2 = h.client.try_accrue_fee(&h.fee_collector, &1, &10_000);
     assert!(res2.is_ok());
 }
+
+#[test]
+fn invalid_accrue_input_precedes_reentrancy_guard() {
+    let h = Harness::new();
+    h.env.as_contract(&h.contract_id, || {
+        h.env.storage().instance().set(&DataKey::Executing, &true);
+    });
+
+    assert_eq!(
+        h.client.try_accrue_fee(&h.fee_collector, &0, &10_000),
+        Err(Ok(FeeError::InvalidStreamId))
+    );
+    assert_eq!(
+        h.client.try_accrue_fee(&h.fee_collector, &1, &0),
+        Err(Ok(FeeError::InvalidAmount))
+    );
+}
