@@ -137,6 +137,7 @@ impl SinkError {
     /// | `'B'`  | Authorization error |
     /// | `'C'`  | Payload validation error |
     /// | `'D'`  | Arithmetic / limits error |
+    /// | `'E'`  | Security error |
     pub const fn group(self) -> char {
         match self {
             SinkError::NotInitialized | SinkError::AlreadyInitialized => 'A',
@@ -151,5 +152,113 @@ impl SinkError {
             SinkError::EntryCountOverflow | SinkError::EmptyBatch | SinkError::BatchTooLarge => 'D',
             SinkError::ReentrancyGuard | SinkError::InvariantViolation => 'E',
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_ERRORS: [SinkError; 15] = [
+        SinkError::NotInitialized,
+        SinkError::AlreadyInitialized,
+        SinkError::Unauthorized,
+        SinkError::CallerNotRegisteredEmitter,
+        SinkError::NoPendingAdmin,
+        SinkError::InvalidNewAdmin,
+        SinkError::EmptyTopic,
+        SinkError::InvalidSourceContract,
+        SinkError::InvalidSequence,
+        SinkError::PayloadTooLarge,
+        SinkError::EntryCountOverflow,
+        SinkError::EmptyBatch,
+        SinkError::BatchTooLarge,
+        SinkError::ReentrancyGuard,
+        SinkError::InvariantViolation,
+    ];
+
+    #[test]
+    fn message_is_non_empty_for_every_variant() {
+        for err in ALL_ERRORS {
+            assert!(!err.message().is_empty(), "empty message for {:?}", err);
+        }
+    }
+
+    #[test]
+    fn message_matches_expected_strings() {
+        assert_eq!(SinkError::NotInitialized.message(), "contract has not been initialized");
+        assert_eq!(SinkError::AlreadyInitialized.message(), "contract is already initialized");
+        assert_eq!(SinkError::Unauthorized.message(), "caller is not the admin");
+        assert_eq!(
+            SinkError::CallerNotRegisteredEmitter.message(),
+            "caller is not a registered emitter"
+        );
+        assert_eq!(SinkError::NoPendingAdmin.message(), "no admin rotation proposal is pending");
+        assert_eq!(
+            SinkError::InvalidNewAdmin.message(),
+            "proposed admin is the zero address or the contract itself"
+        );
+        assert_eq!(SinkError::EmptyTopic.message(), "entry topic must not be empty");
+        assert_eq!(
+            SinkError::InvalidSourceContract.message(),
+            "source_contract must be a valid non-zero address"
+        );
+        assert_eq!(
+            SinkError::InvalidSequence.message(),
+            "entry sequence must be greater than zero"
+        );
+        assert_eq!(SinkError::PayloadTooLarge.message(), "payload exceeds MAX_PAYLOAD_BYTES");
+        assert_eq!(
+            SinkError::EntryCountOverflow.message(),
+            "entry counter overflow; no more entries accepted"
+        );
+        assert_eq!(SinkError::EmptyBatch.message(), "batch must contain at least one entry");
+        assert_eq!(
+            SinkError::BatchTooLarge.message(),
+            "batch exceeds MAX_BATCH_SIZE; split into smaller batches"
+        );
+        assert_eq!(
+            SinkError::ReentrancyGuard.message(),
+            "re-entrant call detected; another emit is already in progress"
+        );
+        assert_eq!(
+            SinkError::InvariantViolation.message(),
+            "post-condition invariant check failed; state desync detected"
+        );
+    }
+
+    #[test]
+    fn group_letters_are_correct() {
+        assert_eq!(SinkError::NotInitialized.group(), 'A');
+        assert_eq!(SinkError::AlreadyInitialized.group(), 'A');
+        assert_eq!(SinkError::Unauthorized.group(), 'B');
+        assert_eq!(SinkError::CallerNotRegisteredEmitter.group(), 'B');
+        assert_eq!(SinkError::NoPendingAdmin.group(), 'B');
+        assert_eq!(SinkError::InvalidNewAdmin.group(), 'B');
+        assert_eq!(SinkError::EmptyTopic.group(), 'C');
+        assert_eq!(SinkError::InvalidSourceContract.group(), 'C');
+        assert_eq!(SinkError::InvalidSequence.group(), 'C');
+        assert_eq!(SinkError::PayloadTooLarge.group(), 'C');
+        assert_eq!(SinkError::EntryCountOverflow.group(), 'D');
+        assert_eq!(SinkError::EmptyBatch.group(), 'D');
+        assert_eq!(SinkError::BatchTooLarge.group(), 'D');
+        assert_eq!(SinkError::ReentrancyGuard.group(), 'E');
+        assert_eq!(SinkError::InvariantViolation.group(), 'E');
+    }
+
+    #[test]
+    fn discriminants_are_stable_and_unique() {
+        let expected: [u32; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        for (err, want) in ALL_ERRORS.iter().zip(expected.iter()) {
+            assert_eq!(*err as u32, *want, "discriminant changed for {:?}", err);
+        }
+    }
+
+    #[test]
+    fn errors_are_copy_and_comparable() {
+        let a = SinkError::EmptyTopic;
+        let b = a;
+        assert_eq!(a, b);
+        assert_ne!(SinkError::EmptyTopic, SinkError::InvalidSequence);
     }
 }

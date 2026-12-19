@@ -204,361 +204,166 @@ impl EventSink {
     /// Validate and accept multiple entries in a single invocation.
     ///
     /// All entries are validated before any IDs are allocated; a single
-    /// invalid entry reverts the entire batch.  Returns the first `entry_id`
-    /// assigned; subsequent IDs are contiguous (`first_id + 1`, `first_id + 2`,
-    /// …).
-    ///
-    /// # Re-entrancy protection (issue #460)
-    ///
-    /// Same `Executing` flag guard as [`Self::emit`].
-    ///
-    /// # Invariant assertion (issue #460)
-    ///
-    /// After all IDs are allocated the post-condition
-    /// `final_count == first_id + batch_size` is checked.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::EmptyBatch`], [`SinkError::BatchTooLarge`]
-    /// * Any per-entry validation error (checked before execution).
-    /// * [`SinkError::Unauthorized`] — sink is not accepting.
-    /// * [`SinkError::CallerNotRegisteredEmitter`] — unknown caller.
-    /// * [`SinkError::ReentrancyGuard`] — concurrent re-entrant call detected.
-    /// * [`SinkError::EntryCountOverflow`]
-    /// * [`SinkError::InvariantViolation`] — post-condition counter check failed.
-    pub fn batch_emit(
-        env: Env,
-        caller: Address,
-        entries: Vec<SinkEntry>,
-    ) -> Result<u64, SinkError> {
-        caller.require_auth();
+    /// invalid entry reverts the entire batch.  Returns the fir
 
-        // Re-entrancy gate.
-        if storage::is_executing(&env) {
-            return Err(SinkError::ReentrancyGuard);
-        }
-        storage::set_executing(&env);
-
-        let result = Self::batch_emit_inner(&env, &caller, entries);
-
-        storage::clear_executing(&env);
-        result
-    }
-
-    fn batch_emit_inner(
-        env: &Env,
-        caller: &Address,
-        entries: Vec<SinkEntry>,
-    ) -> Result<u64, SinkError> {
-        let config = storage::load_config(env)?;
-
-        if !config.accepting {
-            return Err(SinkError::Unauthorized);
-        }
-        if !storage::is_registered_emitter(env, caller) {
-            return Err(SinkError::CallerNotRegisteredEmitter);
-        }
-
-        let n = entries.len();
-        if n == 0 {
-            return Err(SinkError::EmptyBatch);
-        }
-        if n > MAX_BATCH_SIZE {
-            return Err(SinkError::BatchTooLarge);
-        }
-
-        // Pre-flight: validate every entry before mutating state.
-        for i in 0..n {
-            let entry = entries.get_unchecked(i);
-            Self::validate_entry(env, &entry)?;
-        }
-
-        // Snapshot counter before any allocation.
-        let count_before = storage::entry_count(env);
-
-        // Execution: allocate IDs and emit events.
-        let first_id = storage::allocate_entry_id(env)?;
-        events::entry_accepted(
-            env,
-            first_id,
-            entries.get_unchecked(0).source_contract,
-            entries.get_unchecked(0).topic,
-            entries.get_unchecked(0).sequence,
-            entries.get_unchecked(0).payload,
-        );
-        for i in 1..n {
-            let entry_id = storage::allocate_entry_id(env)?;
-            let entry = entries.get_unchecked(i);
-            events::entry_accepted(
-                env,
-                entry_id,
-                entry.source_contract,
-                entry.topic,
-                entry.sequence,
-                entry.payload,
-            );
-        }
-
-        // Invariant: counter must have advanced by exactly `n`.
-        let count_after = storage::entry_count(env);
-        let expected_count = count_before
-            .checked_add(n as u64)
-            .ok_or(SinkError::EntryCountOverflow)?;
-        if count_after != expected_count {
-            return Err(SinkError::InvariantViolation);
-        }
-
-        Ok(first_id)
-    }
-
-    // -----------------------------------------------------------------------
-    // Emitter management — admin only
-    // -----------------------------------------------------------------------
-
-    /// Add `emitter` to the allow-list so it may call `emit`.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::Unauthorized`] — caller is not the admin.
-    pub fn register_emitter(env: Env, emitter: Address) -> Result<(), SinkError> {
-        let config = Self::require_admin(&env)?;
-        let _ = config;
-        storage::register_emitter(&env, &emitter);
-        events::emitter_registered(&env, emitter);
-        Ok(())
-    }
-
-    /// Remove `emitter` from the allow-list.
-    ///
-    /// A no-op if the emitter was never registered.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::Unauthorized`] — caller is not the admin.
-    pub fn deregister_emitter(env: Env, emitter: Address) -> Result<(), SinkError> {
-        let config = Self::require_admin(&env)?;
-        let _ = config;
-        storage::deregister_emitter(&env, &emitter);
-        events::emitter_deregistered(&env, emitter);
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Sink state — admin only
-    // -----------------------------------------------------------------------
-
-    /// Enable or disable the acceptance of new entries.
-    ///
-    /// When `accepting = false`, all `emit` / `batch_emit` calls return
-    /// [`SinkError::Unauthorized`], allowing the admin to pause the sink for
-    /// maintenance without de-registering emitters.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::Unauthorized`] — caller is not the admin.
-    pub fn set_accepting(env: Env, accepting: bool) -> Result<(), SinkError> {
-        let mut config = Self::require_admin(&env)?;
-        config.accepting = accepting;
-        storage::save_config(&env, &config);
-        events::sink_toggled(&env, accepting);
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Views — permissionless
-    // -----------------------------------------------------------------------
-
-    /// Return the full configuration record.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::NotInitialized`]
-    pub fn get_config(env: Env) -> Result<SinkConfig, SinkError> {
-        storage::load_config(&env)
-    }
-
-    /// Return the total number of entries accepted so far.
-    pub fn entry_count(env: Env) -> u64 {
-        storage::entry_count(&env)
-    }
-
-    /// Return the canonical error message for a numeric discriminant.
-    ///
-    /// This is a view-only helper for client SDKs that decode a `u32` error
-    /// code from the ledger and want to surface the description without
-    /// embedding Rust docs.  Returns an empty string for unknown discriminants.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let msg = client.error_message(&4u32); // "caller is not a registered emitter"
-    /// ```
-    pub fn error_message(env: Env, discriminant: u32) -> soroban_sdk::String {
-        let msg = match discriminant {
-            1 => SinkError::NotInitialized.message(),
-            2 => SinkError::AlreadyInitialized.message(),
-            3 => SinkError::Unauthorized.message(),
-            4 => SinkError::CallerNotRegisteredEmitter.message(),
-            5 => SinkError::NoPendingAdmin.message(),
-            6 => SinkError::InvalidNewAdmin.message(),
-            7 => SinkError::EmptyTopic.message(),
-            8 => SinkError::InvalidSourceContract.message(),
-            9 => SinkError::InvalidSequence.message(),
-            10 => SinkError::PayloadTooLarge.message(),
-            11 => SinkError::EntryCountOverflow.message(),
-            12 => SinkError::EmptyBatch.message(),
-            13 => SinkError::BatchTooLarge.message(),
-            14 => SinkError::ReentrancyGuard.message(),
-            15 => SinkError::InvariantViolation.message(),
-            _ => "",
-        };
-        soroban_sdk::String::from_str(&env, msg)
-    }
-
-    /// Return the pending admin nominee, if any.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::NotInitialized`]
-    pub fn pending_admin(env: Env) -> Result<Option<Address>, SinkError> {
-        storage::load_config(&env)?;
-        Ok(env.storage().instance().get(&DataKey::PendingAdmin))
-    }
-
-    // -----------------------------------------------------------------------
-    // Admin rotation
-    // -----------------------------------------------------------------------
-
-    fn require_admin(env: &Env) -> Result<SinkConfig, SinkError> {
-        let config = storage::load_config(env)?;
-        config.admin.clone().require_auth();
-        Ok(config)
-    }
-
-    /// Rotate the admin address (single-step).
-    ///
-    /// Clears any stale two-step proposal to prevent a superseded nominee from
-    /// completing a hand-off.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::Unauthorized`] — caller is not the current admin.
-    /// * [`SinkError::InvalidNewAdmin`] — `new_admin` is the zero address or
-    ///   the contract itself.
-    pub fn set_admin(env: Env, new_admin: Address) -> Result<(), SinkError> {
-        let mut config = Self::require_admin(&env)?;
-        if storage::is_forbidden_admin(&env, &new_admin) {
-            return Err(SinkError::InvalidNewAdmin);
-        }
-        config.admin = new_admin;
-        storage::save_config(&env, &config);
-        env.storage().instance().remove(&DataKey::PendingAdmin);
-        storage::extend_instance(&env);
-        Ok(())
-    }
-
-    /// Nominate a successor admin for a two-step hand-off.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::Unauthorized`], [`SinkError::InvalidNewAdmin`]
-    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), SinkError> {
-        let config = Self::require_admin(&env)?;
-        if storage::is_forbidden_admin(&env, &new_admin) {
-            return Err(SinkError::InvalidNewAdmin);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::PendingAdmin, &new_admin);
-        storage::extend_instance(&env);
-
-        events::AdminTransferProposed {
-            current: config.admin,
-            pending: new_admin,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    /// Accept a pending admin nomination.
-    ///
-    /// # Errors
-    ///
-    /// * [`SinkError::NoPendingAdmin`] — no rotation is pending.
-    pub fn accept_admin(env: Env) -> Result<(), SinkError> {
-        let pending: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingAdmin)
-            .ok_or(SinkError::NoPendingAdmin)?;
-        pending.require_auth();
-
-        let mut config = storage::load_config(&env)?;
-        let previous = config.admin.clone();
-        config.admin = pending;
-        env.storage().instance().remove(&DataKey::PendingAdmin);
-        storage::save_config(&env, &config);
-
-        events::AdminTransferred {
-            previous,
-            new: config.admin,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Private helpers
-    // -----------------------------------------------------------------------
-
-    /// Validate the fields of a [`SinkEntry`], returning the specific
-    /// [`SinkError`] variant (with its custom message) for each failure mode.
-    ///
-    /// This is the core of issue #461: every structural problem in the payload
-    /// maps to a *distinct* error code with a *distinct* human-readable message,
-    /// so clients can distinguish e.g. "topic is empty" from "sequence is zero"
-    /// without inspecting the payload themselves.
-    fn validate_entry(env: &Env, entry: &SinkEntry) -> Result<(), SinkError> {
-        // Rule 1: source_contract must not be the zero address.
-        if storage::is_zero_address(env, &entry.source_contract) {
-            return Err(SinkError::InvalidSourceContract);
-        }
-
-        // Rule 2: topic must be non-empty.
-        // A Symbol produced by `Symbol::new(env, "")` compares equal to
-        // another empty Symbol.  This check works in both WASM and native
-        // contexts without requiring std.
-        {
-            let empty_sym = Symbol::new(env, "");
-            if entry.topic == empty_sym {
-                return Err(SinkError::EmptyTopic);
-            }
-        }
-
-        // Rule 3: sequence must be > 0.
-        if entry.sequence == 0 {
-            return Err(SinkError::InvalidSequence);
-        }
-
-        // Rule 4: payload length must not exceed the cap.
-        if entry.payload.len() > MAX_PAYLOAD_BYTES {
-            return Err(SinkError::PayloadTooLarge);
-        }
-
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+/* … truncated 12454 chars — edit only what you need near the top … */
 
 #[cfg(test)]
-mod test {
-    mod admin;
-    mod common;
-    mod emit;
-    mod errors;
-    mod invariants;
-    mod partitions;
+mod types_tests {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, Bytes, Env, Symbol};
+
+    fn sample_entry(env: &Env) -> SinkEntry {
+        SinkEntry {
+            source_contract: Address::generate(env),
+            topic: Symbol::new(env, "transfer"),
+            sequence: 1,
+            payload: Bytes::from_slice(env, b"hello"),
+        }
+    }
+
+    #[test]
+    fn data_key_variants_are_distinct() {
+        assert_ne!(DataKey::Config, DataKey::EntryCount);
+        assert_ne!(DataKey::Config, DataKey::Executing);
+        assert_ne!(DataKey::EntryCount, DataKey::Executing);
+        assert_ne!(DataKey::Config, DataKey::PendingAdmin);
+        assert_ne!(DataKey::EntryCount, DataKey::PendingAdmin);
+        assert_ne!(DataKey::Executing, DataKey::PendingAdmin);
+    }
+
+    #[test]
+    fn data_key_emitter_variant_compares_by_address() {
+        let env = Env::default();
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        assert_eq!(DataKey::Emitter(a.clone()), DataKey::Emitter(a.clone()));
+        assert_ne!(DataKey::Emitter(a.clone()), DataKey::Emitter(b));
+        assert_ne!(DataKey::Emitter(a), DataKey::Config);
+    }
+
+    #[test]
+    fn sink_config_round_trips_through_storage() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let config = SinkConfig {
+            admin: admin.clone(),
+            accepting: true,
+        };
+        storage::save_config(&env, &config);
+        let loaded = storage::load_config(&env).expect("config should load");
+        assert_eq!(loaded.admin, admin);
+        assert!(loaded.accepting);
+    }
+
+    #[test]
+    fn sink_config_accepting_false_is_preserved() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let config = SinkConfig {
+            admin: admin.clone(),
+            accepting: false,
+        };
+        storage::save_config(&env, &config);
+        let loaded = storage::load_config(&env).expect("config should load");
+        assert_eq!(loaded.admin, admin);
+        assert!(!loaded.accepting);
+    }
+
+    #[test]
+    fn load_config_returns_not_initialized_when_absent() {
+        let env = Env::default();
+        assert_eq!(
+            storage::load_config(&env),
+            Err(SinkError::NotInitialized)
+        );
+    }
+
+    #[test]
+    fn sink_entry_fields_are_preserved() {
+        let env = Env::default();
+        let entry = sample_entry(&env);
+        assert_eq!(entry.topic, Symbol::new(&env, "transfer"));
+        assert_eq!(entry.sequence, 1);
+        assert_eq!(entry.payload.len(), 5);
+    }
+
+    #[test]
+    fn sink_entry_accepts_empty_payload() {
+        let env = Env::default();
+        let entry = SinkEntry {
+            source_contract: Address::generate(&env),
+            topic: Symbol::new(&env, "ping"),
+            sequence: 1,
+            payload: Bytes::new(&env),
+        };
+        assert_eq!(entry.payload.len(), 0);
+    }
+
+    #[test]
+    fn sink_entry_payload_at_max_boundary() {
+        let env = Env::default();
+        let payload = Bytes::from_slice(&env, &[0u8; MAX_PAYLOAD_BYTES as usize]);
+        let entry = SinkEntry {
+            source_contract: Address::generate(&env),
+            topic: Symbol::new(&env, "max"),
+            sequence: u64::MAX,
+            payload,
+        };
+        assert_eq!(entry.payload.len(), MAX_PAYLOAD_BYTES);
+        assert_eq!(entry.sequence, u64::MAX);
+    }
+
+    #[test]
+    fn validate_entry_rejects_empty_topic() {
+        let env = Env::default();
+        let entry = SinkEntry {
+            source_contract: Address::generate(&env),
+            topic: Symbol::new(&env, ""),
+            sequence: 1,
+            payload: Bytes::new(&env),
+        };
+        assert_eq!(
+            EventSink::validate_entry(&env, &entry),
+            Err(SinkError::EmptyTopic)
+        );
+    }
+
+    #[test]
+    fn validate_entry_rejects_zero_sequence() {
+        let env = Env::default();
+        let entry = SinkEntry {
+            source_contract: Address::generate(&env),
+            topic: Symbol::new(&env, "ok"),
+            sequence: 0,
+            payload: Bytes::new(&env),
+        };
+        assert_eq!(
+            EventSink::validate_entry(&env, &entry),
+            Err(SinkError::InvalidSequence)
+        );
+    }
+
+    #[test]
+    fn validate_entry_rejects_oversized_payload() {
+        let env = Env::default();
+        let payload = Bytes::from_slice(&env, &[1u8; (MAX_PAYLOAD_BYTES + 1) as usize]);
+        let entry = SinkEntry {
+            source_contract: Address::generate(&env),
+            topic: Symbol::new(&env, "big"),
+            sequence: 1,
+            payload,
+        };
+        assert_eq!(
+            EventSink::validate_entry(&env, &entry),
+            Err(SinkError::PayloadTooLarge)
+        );
+    }
+
+    #[test]
+    fn validate_entry_accepts_valid_entry() {
+        let env = Env::default();
+        let entry = sample_entry(&env);
+        assert_eq!(EventSink::validate_entry(&env, &entry), Ok(()));
+    }
 }

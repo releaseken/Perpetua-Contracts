@@ -162,31 +162,35 @@ impl FactoryError {
             FactoryError::ActiveStreamCountUnderflow => {
                 "cannot decrement active stream count below zero"
             }
-            FactoryError::CreationPaused => "stream creation is currently paused by governance",
-            FactoryError::DepositCapExceeded => "deposit exceeds configured maximum stream deposit",
+            FactoryError::CreationPaused => "stream creation is currently paused",
+            FactoryError::DepositCapExceeded => {
+                "deposit amount exceeds the configured maximum deposit cap"
+            }
             FactoryError::InvalidRateBounds => {
-                "minimum rate per second cannot exceed maximum rate per second"
+                "rate bounds configuration is invalid"
             }
             FactoryError::RateBelowMinimum => {
-                "stream rate per second is below configured minimum rate"
+                "stream flow rate is below the configured minimum rate"
             }
             FactoryError::RateAboveMaximum => {
-                "stream rate per second exceeds configured maximum rate"
+                "stream flow rate exceeds the configured maximum rate"
             }
-            FactoryError::InvalidDeposit => "deposit amount must be greater than zero",
+            FactoryError::InvalidDeposit => {
+                "deposit amount must be positive and within integer bounds"
+            }
             FactoryError::InvalidCliff => {
-                "cliff timestamp must be between stream start and end time"
+                "cliff timestamp must fall within the stream start and end times"
             }
             FactoryError::ReentrancyGuard => {
-                "re-entrant call detected; factory is already executing"
+                "re-entrant call detected while factory is executing a state-modifying call"
             }
             FactoryError::InvariantViolation => {
-                "factory state invariant check failed; state transition aborted"
+                "post-condition invariant check failed after state mutation"
             }
         }
     }
 
-    /// Returns the semantic error category for this error variant.
+    /// Returns the semantic category this error belongs to.
     pub const fn category(self) -> ErrorCategory {
         match self {
             FactoryError::NotInitialized | FactoryError::AlreadyInitialized => {
@@ -215,37 +219,190 @@ impl FactoryError {
         }
     }
 
-    /// Returns the single character group letter ('A' through 'E') for coarse client branching.
-    pub const fn group(self) -> char {
-        self.category().code()
+    /// Returns the numeric ABI discriminant for this error.
+    pub const fn code(self) -> u32 {
+        self as u32
     }
 
-    /// Map from numeric discriminant to `FactoryError` variant, if valid.
-    pub const fn from_discriminant(discriminant: u32) -> Option<Self> {
-        match discriminant {
-            1 => Some(FactoryError::NotInitialized),
-            2 => Some(FactoryError::AlreadyInitialized),
-            3 => Some(FactoryError::Unauthorized),
-            4 => Some(FactoryError::AllowlistDenied),
-            5 => Some(FactoryError::InvalidNewAdmin),
-            6 => Some(FactoryError::NoPendingAdmin),
-            7 => Some(FactoryError::InvalidDuration),
-            8 => Some(FactoryError::TokenNotAllowed),
-            9 => Some(FactoryError::RateLimitExceeded),
-            10 => Some(FactoryError::InvalidRateLimit),
-            11 => Some(FactoryError::CapacityCapExceeded),
-            12 => Some(FactoryError::ActiveStreamCountUnderflow),
-            13 => Some(FactoryError::CreationPaused),
-            14 => Some(FactoryError::DepositCapExceeded),
-            15 => Some(FactoryError::InvalidRateBounds),
-            16 => Some(FactoryError::RateBelowMinimum),
-            17 => Some(FactoryError::RateAboveMaximum),
-            18 => Some(FactoryError::InvalidDeposit),
-            19 => Some(FactoryError::InvalidCliff),
-            20 => Some(FactoryError::ReentrancyGuard),
-            21 => Some(FactoryError::InvariantViolation),
-            22 => Some(FactoryError::UnauthorizedImplementation),
-            _ => None,
+    /// Returns the canonical human-readable name of this error variant.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FactoryError::NotInitialized => "NotInitialized",
+            FactoryError::AlreadyInitialized => "AlreadyInitialized",
+            FactoryError::Unauthorized => "Unauthorized",
+            FactoryError::UnauthorizedImplementation => "UnauthorizedImplementation",
+            FactoryError::InvalidNewAdmin => "InvalidNewAdmin",
+            FactoryError::NoPendingAdmin => "NoPendingAdmin",
+            FactoryError::AllowlistDenied => "AllowlistDenied",
+            FactoryError::InvalidDuration => "InvalidDuration",
+            FactoryError::TokenNotAllowed => "TokenNotAllowed",
+            FactoryError::InvalidRateLimit => "InvalidRateLimit",
+            FactoryError::InvalidRateBounds => "InvalidRateBounds",
+            FactoryError::InvalidDeposit => "InvalidDeposit",
+            FactoryError::InvalidCliff => "InvalidCliff",
+            FactoryError::RateLimitExceeded => "RateLimitExceeded",
+            FactoryError::CapacityCapExceeded => "CapacityCapExceeded",
+            FactoryError::DepositCapExceeded => "DepositCapExceeded",
+            FactoryError::RateBelowMinimum => "RateBelowMinimum",
+            FactoryError::RateAboveMaximum => "RateAboveMaximum",
+            FactoryError::ActiveStreamCountUnderflow => "ActiveStreamCountUnderflow",
+            FactoryError::CreationPaused => "CreationPaused",
+            FactoryError::ReentrancyGuard => "ReentrancyGuard",
+            FactoryError::InvariantViolation => "InvariantViolation",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_ERRORS: [FactoryError; 22] = [
+        FactoryError::NotInitialized,
+        FactoryError::AlreadyInitialized,
+        FactoryError::Unauthorized,
+        FactoryError::UnauthorizedImplementation,
+        FactoryError::InvalidNewAdmin,
+        FactoryError::NoPendingAdmin,
+        FactoryError::AllowlistDenied,
+        FactoryError::InvalidDuration,
+        FactoryError::TokenNotAllowed,
+        FactoryError::InvalidRateLimit,
+        FactoryError::InvalidRateBounds,
+        FactoryError::InvalidDeposit,
+        FactoryError::InvalidCliff,
+        FactoryError::RateLimitExceeded,
+        FactoryError::CapacityCapExceeded,
+        FactoryError::DepositCapExceeded,
+        FactoryError::RateBelowMinimum,
+        FactoryError::RateAboveMaximum,
+        FactoryError::ActiveStreamCountUnderflow,
+        FactoryError::CreationPaused,
+        FactoryError::ReentrancyGuard,
+        FactoryError::InvariantViolation,
+    ];
+
+    #[test]
+    fn category_codes_and_names_are_stable() {
+        assert_eq!(ErrorCategory::Lifecycle.code(), 'A');
+        assert_eq!(ErrorCategory::Authorization.code(), 'B');
+        assert_eq!(ErrorCategory::Validation.code(), 'C');
+        assert_eq!(ErrorCategory::CapacityAndRates.code(), 'D');
+        assert_eq!(ErrorCategory::AccountingAndSafety.code(), 'E');
+
+        assert_eq!(ErrorCategory::Lifecycle.name(), "Lifecycle");
+        assert_eq!(ErrorCategory::Authorization.name(), "Authorization & Governance");
+        assert_eq!(ErrorCategory::Validation.name(), "Parameter & Policy Validation");
+        assert_eq!(ErrorCategory::CapacityAndRates.name(), "Rate & Capacity Bounds");
+        assert_eq!(ErrorCategory::AccountingAndSafety.name(), "Accounting & Safety");
+    }
+
+    #[test]
+    fn error_codes_match_abi_discriminants() {
+        assert_eq!(FactoryError::NotInitialized.code(), 1);
+        assert_eq!(FactoryError::AlreadyInitialized.code(), 2);
+        assert_eq!(FactoryError::Unauthorized.code(), 3);
+        assert_eq!(FactoryError::AllowlistDenied.code(), 4);
+        assert_eq!(FactoryError::InvalidNewAdmin.code(), 5);
+        assert_eq!(FactoryError::NoPendingAdmin.code(), 6);
+        assert_eq!(FactoryError::InvalidDuration.code(), 7);
+        assert_eq!(FactoryError::TokenNotAllowed.code(), 8);
+        assert_eq!(FactoryError::RateLimitExceeded.code(), 9);
+        assert_eq!(FactoryError::InvalidRateLimit.code(), 10);
+        assert_eq!(FactoryError::CapacityCapExceeded.code(), 11);
+        assert_eq!(FactoryError::ActiveStreamCountUnderflow.code(), 12);
+        assert_eq!(FactoryError::CreationPaused.code(), 13);
+        assert_eq!(FactoryError::DepositCapExceeded.code(), 14);
+        assert_eq!(FactoryError::InvalidRateBounds.code(), 15);
+        assert_eq!(FactoryError::RateBelowMinimum.code(), 16);
+        assert_eq!(FactoryError::RateAboveMaximum.code(), 17);
+        assert_eq!(FactoryError::InvalidDeposit.code(), 18);
+        assert_eq!(FactoryError::InvalidCliff.code(), 19);
+        assert_eq!(FactoryError::ReentrancyGuard.code(), 20);
+        assert_eq!(FactoryError::InvariantViolation.code(), 21);
+        assert_eq!(FactoryError::UnauthorizedImplementation.code(), 22);
+    }
+
+    #[test]
+    fn error_names_are_non_empty_and_unique() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for err in ALL_ERRORS {
+            let name = err.name();
+            assert!(!name.is_empty(), "error name must not be empty");
+            assert!(!seen.contains(&name), "duplicate error name: {name}");
+            seen.push(name);
+        }
+        assert_eq!(seen.len(), ALL_ERRORS.len());
+    }
+
+    #[test]
+    fn error_messages_are_non_empty_and_unique() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for err in ALL_ERRORS {
+            let msg = err.message();
+            assert!(!msg.is_empty(), "error message must not be empty");
+            assert!(!seen.contains(&msg), "duplicate error message: {msg}");
+            seen.push(msg);
+        }
+        assert_eq!(seen.len(), ALL_ERRORS.len());
+    }
+
+    #[test]
+    fn error_categories_are_assigned_correctly() {
+        assert_eq!(FactoryError::NotInitialized.category(), ErrorCategory::Lifecycle);
+        assert_eq!(FactoryError::AlreadyInitialized.category(), ErrorCategory::Lifecycle);
+
+        assert_eq!(FactoryError::Unauthorized.category(), ErrorCategory::Authorization);
+        assert_eq!(
+            FactoryError::UnauthorizedImplementation.category(),
+            ErrorCategory::Authorization
+        );
+        assert_eq!(FactoryError::InvalidNewAdmin.category(), ErrorCategory::Authorization);
+        assert_eq!(FactoryError::NoPendingAdmin.category(), ErrorCategory::Authorization);
+
+        assert_eq!(FactoryError::AllowlistDenied.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::InvalidDuration.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::TokenNotAllowed.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::InvalidRateLimit.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::InvalidRateBounds.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::InvalidDeposit.category(), ErrorCategory::Validation);
+        assert_eq!(FactoryError::InvalidCliff.category(), ErrorCategory::Validation);
+
+        assert_eq!(FactoryError::RateLimitExceeded.category(), ErrorCategory::CapacityAndRates);
+        assert_eq!(FactoryError::CapacityCapExceeded.category(), ErrorCategory::CapacityAndRates);
+        assert_eq!(FactoryError::DepositCapExceeded.category(), ErrorCategory::CapacityAndRates);
+        assert_eq!(FactoryError::RateBelowMinimum.category(), ErrorCategory::CapacityAndRates);
+        assert_eq!(FactoryError::RateAboveMaximum.category(), ErrorCategory::CapacityAndRates);
+
+        assert_eq!(
+            FactoryError::ActiveStreamCountUnderflow.category(),
+            ErrorCategory::AccountingAndSafety
+        );
+        assert_eq!(FactoryError::CreationPaused.category(), ErrorCategory::AccountingAndSafety);
+        assert_eq!(FactoryError::ReentrancyGuard.category(), ErrorCategory::AccountingAndSafety);
+        assert_eq!(
+            FactoryError::InvariantViolation.category(),
+            ErrorCategory::AccountingAndSafety
+        );
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_within_bounds() {
+        let mut seen: Vec<u32> = Vec::new();
+        for err in ALL_ERRORS {
+            let code = err.code();
+            assert!(code >= 1, "error code must be positive");
+            assert!(code <= 22, "error code out of expected range: {code}");
+            assert!(!seen.contains(&code), "duplicate error code: {code}");
+            seen.push(code);
+        }
+        assert_eq!(seen.len(), ALL_ERRORS.len());
+    }
+
+    #[test]
+    fn error_ordering_follows_discriminants() {
+        assert!(FactoryError::NotInitialized < FactoryError::AlreadyInitialized);
+        assert!(FactoryError::AlreadyInitialized < FactoryError::Unauthorized);
+        assert!(FactoryError::InvariantViolation < FactoryError::UnauthorizedImplementation);
     }
 }
