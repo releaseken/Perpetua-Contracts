@@ -505,3 +505,9 @@ Migrating from the pre-rewrite contract? See [docs/MIGRATION.md](docs/MIGRATION.
 
 <!-- handsoff-issue-8 -->
 - #8: [Stream State] Discrepancy between StreamStatus::Cancelled vs StreamStatus::Depleted state transitions
+
+<!-- handsoff-issue-587 -->
+- #587: perf(archival-probe): optimize execution footprint and redundant allocations in contracts/archival-probe/src/lib.rs
+
+<!-- handsoff-issue-588 -->
+- #588: perf(pause-clock): optimize execution footprint and redundant allocations in contracts/pause-clock/src/lib.rs
