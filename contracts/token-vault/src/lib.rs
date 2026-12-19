@@ -51,6 +51,10 @@ fn token_transfer(
     to: MuxedAddress,
     amount: &i128,
 ) -> Result<(), VaultError> {
+    if *amount <= 0 {
+        return Err(VaultError::InvalidAmount);
+    }
+
     match token::TokenClient::new(env, token).try_transfer(from, &to, amount) {
         Ok(Ok(())) => Ok(()),
         Err(Err(InvokeError::Contract(_))) | Ok(Err(_)) | Err(Ok(_)) => {
@@ -78,7 +82,9 @@ impl TokenVault {
     /// # Errors
     ///
     /// * [`VaultError::AlreadyInitialized`]
+    /// * [`VaultError::InvalidAddress`]
     pub fn init(env: Env, admin: Address) -> Result<(), VaultError> {
+        Self::validate_address(&env, &admin)?;
         if env.storage().instance().has(&DataKey::Config) {
             return Err(VaultError::AlreadyInitialized);
         }
@@ -114,6 +120,11 @@ impl TokenVault {
         end_time: u64,
         cliff_time: u64,
     ) -> Result<u64, VaultError> {
+        Self::validate_address(&env, &sender)?;
+        Self::validate_address(&env, &beneficiary)?;
+        Self::validate_address(&env, &token)?;
+        Self::validate_position_params(deposit, start_time, end_time, cliff_time)?;
+
         sender.require_auth_for_args(
             (
                 beneficiary.clone(),
@@ -125,8 +136,6 @@ impl TokenVault {
             )
                 .into_val(&env),
         );
-
-        Self::validate_position_params(deposit, start_time, end_time, cliff_time)?;
 
         let position_id = storage::allocate_position_id(&env)?;
         let pos = VaultPosition {
@@ -172,6 +181,10 @@ impl TokenVault {
     /// * [`VaultError::InsufficientWithdrawable`]
     /// * [`VaultError::PositionTerminated`]
     pub fn withdraw(env: Env, position_id: u64, amount: Option<i128>) -> Result<i128, VaultError> {
+        if matches!(amount, Some(req) if req <= 0) {
+            return Err(VaultError::InvalidAmount);
+        }
+
         let mut pos = storage::load_position(&env, position_id)?;
         pos.beneficiary
             .require_auth_for_args((position_id, amount).into_val(&env));
@@ -189,9 +202,6 @@ impl TokenVault {
         let payout = match amount {
             None => available,
             Some(req) => {
-                if req <= 0 {
-                    return Err(VaultError::InvalidAmount);
-                }
                 if req > available {
                     return Err(VaultError::InsufficientWithdrawable);
                 }
@@ -393,6 +403,13 @@ impl TokenVault {
         deposit
             .checked_mul(total_duration as i128)
             .ok_or(VaultError::Overflow)?;
+        Ok(())
+    }
+
+    fn validate_address(env: &Env, address: &Address) -> Result<(), VaultError> {
+        if storage::is_zero_address(env, address) {
+            return Err(VaultError::InvalidAddress);
+        }
         Ok(())
     }
 

@@ -103,6 +103,22 @@ pub enum ProbeError {
     // -----------------------------------------------------------------------
     /// Re-entrant call detected; another mutating probe execution is already in progress.
     ReentrancyGuard = 8,
+
+    // -----------------------------------------------------------------------
+    // Group B — Input Boundary Validation (11..=16)
+    // -----------------------------------------------------------------------
+    /// A required identifier argument was empty or blank.
+    EmptyIdentifier = 11,
+    /// A numeric quantity argument was zero or negative where a positive value is required.
+    InvalidQuantity = 12,
+    /// A numeric quantity argument exceeded its permitted upper bound.
+    QuantityOutOfRange = 13,
+    /// A caller-supplied payload exceeded the maximum permitted size.
+    PayloadTooLarge = 14,
+    /// A caller-supplied payload was malformed or could not be decoded.
+    MalformedInput = 15,
+    /// A caller-supplied argument value was outside its permitted domain.
+    InvalidArgument = 16,
 }
 
 impl ProbeError {
@@ -140,6 +156,24 @@ impl ProbeError {
             ProbeError::ReentrancyGuard => {
                 "re-entrant call detected; another mutating probe execution is already in progress"
             }
+            ProbeError::EmptyIdentifier => {
+                "required identifier argument must not be empty or blank"
+            }
+            ProbeError::InvalidQuantity => {
+                "quantity argument must be strictly positive; zero or negative values are rejected"
+            }
+            ProbeError::QuantityOutOfRange => {
+                "quantity argument exceeds the maximum permitted upper bound"
+            }
+            ProbeError::PayloadTooLarge => {
+                "caller-supplied payload exceeds the maximum permitted size"
+            }
+            ProbeError::MalformedInput => {
+                "caller-supplied input is malformed or could not be decoded"
+            }
+            ProbeError::InvalidArgument => {
+                "caller-supplied argument value is outside its permitted domain"
+            }
         }
     }
 
@@ -149,9 +183,15 @@ impl ProbeError {
             ProbeError::NotPlanted
             | ProbeError::EntryArchived
             | ProbeError::LifetimeExtensionFailed => ErrorCategory::Lifecycle,
-            ProbeError::EmptyBatch | ProbeError::BatchTooLarge | ProbeError::DuplicateEntry => {
-                ErrorCategory::BatchValidation
-            }
+            ProbeError::EmptyBatch
+            | ProbeError::BatchTooLarge
+            | ProbeError::DuplicateEntry
+            | ProbeError::EmptyIdentifier
+            | ProbeError::InvalidQuantity
+            | ProbeError::QuantityOutOfRange
+            | ProbeError::PayloadTooLarge
+            | ProbeError::MalformedInput
+            | ProbeError::InvalidArgument => ErrorCategory::BatchValidation,
             ProbeError::ArithmeticOverflow => ErrorCategory::Arithmetic,
             ProbeError::CorruptedRecord | ProbeError::InvariantViolation => {
                 ErrorCategory::Integrity
@@ -178,6 +218,12 @@ impl ProbeError {
             8 => Some(ProbeError::ReentrancyGuard),
             9 => Some(ProbeError::EntryArchived),
             10 => Some(ProbeError::LifetimeExtensionFailed),
+            11 => Some(ProbeError::EmptyIdentifier),
+            12 => Some(ProbeError::InvalidQuantity),
+            13 => Some(ProbeError::QuantityOutOfRange),
+            14 => Some(ProbeError::PayloadTooLarge),
+            15 => Some(ProbeError::MalformedInput),
+            16 => Some(ProbeError::InvalidArgument),
             _ => None,
         }
     }

@@ -14,7 +14,10 @@ export interface ParsedBatchStream {
 
 export const MAX_BATCH_SIZE = 16;
 const SECONDS_PER_DAY = 86_400;
+const SECONDS_PER_DAY_BIGINT = BigInt(SECONDS_PER_DAY);
+const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const I128_MAX = (1n << 127n) - 1n;
+const REQUIRED_COLUMNS = ["recipient", "amount", "duration_days", "cliff_days"] as const;
 
 function validateRow(row: ParsedBatchStream, rowNumber: number): number {
   if (!row.recipient.trim()) {
@@ -34,8 +37,8 @@ function validateRow(row: ParsedBatchStream, rowNumber: number): number {
     throw new Error(`Row ${rowNumber}: cliff_days must be between 0 and duration_days`);
   }
 
-  const durationSeconds = BigInt(row.durationDays) * BigInt(SECONDS_PER_DAY);
-  if (durationSeconds > BigInt(Number.MAX_SAFE_INTEGER)) {
+  const durationSeconds = BigInt(row.durationDays) * SECONDS_PER_DAY_BIGINT;
+  if (durationSeconds > MAX_SAFE_INTEGER_BIGINT) {
     throw new Error(`Row ${rowNumber}: duration exceeds the safe timestamp range`);
   }
   if (row.amount < durationSeconds) {
@@ -49,7 +52,10 @@ function validateRow(row: ParsedBatchStream, rowNumber: number): number {
 
 export function parseCsv(input: string): ParsedBatchStream[] {
   const trimmedInput = input.trim();
-  const lines = trimmedInput ? trimmedInput.split(/\r?\n/) : [];
+  if (!trimmedInput) {
+    throw new Error("CSV must contain a header row and at least one data row");
+  }
+  const lines = trimmedInput.split(/\r?\n/);
   if (lines.length < 2) {
     throw new Error("CSV must contain a header row and at least one data row");
   }
@@ -57,23 +63,29 @@ export function parseCsv(input: string): ParsedBatchStream[] {
     throw new Error(`Batch size exceeds MAX_BATCH_SIZE of ${MAX_BATCH_SIZE}; split client-side`);
   }
 
-  const header = lines[0].split(",").map((cell) => cell.trim().toLowerCase());
-  const required = ["recipient", "amount", "duration_days", "cliff_days"];
-  for (const field of required) {
-    if (!header.includes(field)) {
+  const headerCells = lines[0].split(",");
+  const header = new Array<string>(headerCells.length);
+  const columnIndex = new Map<string, number>();
+  for (let i = 0; i < headerCells.length; i++) {
+    const cell = headerCells[i].trim().toLowerCase();
+    header[i] = cell;
+    if (columnIndex.has(cell)) {
+      throw new Error("CSV header contains duplicate columns");
+    }
+    columnIndex.set(cell, i);
+  }
+  for (const field of REQUIRED_COLUMNS) {
+    if (!columnIndex.has(field)) {
       throw new Error(`Missing required CSV column: ${field}`);
     }
   }
-  if (new Set(header).size !== header.length) {
-    throw new Error("CSV header contains duplicate columns");
-  }
 
-  const recipientIndex = header.indexOf("recipient");
-  const amountIndex = header.indexOf("amount");
-  const durationIndex = header.indexOf("duration_days");
-  const cliffIndex = header.indexOf("cliff_days");
+  const recipientIndex = columnIndex.get("recipient")!;
+  const amountIndex = columnIndex.get("amount")!;
+  const durationIndex = columnIndex.get("duration_days")!;
+  const cliffIndex = columnIndex.get("cliff_days")!;
 
-  const results: ParsedBatchStream[] = [];
+  const results: ParsedBatchStream[] = new Array(lines.length - 1);
   for (let i = 1; i < lines.length; i++) {
     const cells = lines[i].split(",");
     if (cells.length !== header.length) {
@@ -94,7 +106,7 @@ export function parseCsv(input: string): ParsedBatchStream[] {
       cliffDays: Number(cells[cliffIndex].trim()),
     };
     validateRow(row, i + 1);
-    results.push(row);
+    results[i - 1] = row;
   }
 
   return results;
@@ -141,33 +153,34 @@ export function buildBatchCreateTransaction(
     throw new Error("startTime must be a non-negative safe integer");
   }
 
+  const { sender, token, startTime, cancellable, pausable, transferable } = options;
   const operations: BatchCreateTransaction["operations"] = new Array(rows.length);
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const durationSeconds = validateRow(row, i + 1);
     const cliffSeconds = row.cliffDays * SECONDS_PER_DAY;
-    const endTime = options.startTime + durationSeconds;
-    const cliffTime = options.startTime + cliffSeconds;
+    const endTime = startTime + durationSeconds;
+    const cliffTime = startTime + cliffSeconds;
     if (!Number.isSafeInteger(endTime) || !Number.isSafeInteger(cliffTime)) {
       throw new Error(`Row ${i + 1}: schedule exceeds the safe timestamp range`);
     }
 
     operations[i] = { createStream: {
-      sender: options.sender,
+      sender,
       recipient: row.recipient,
-      token: options.token,
+      token,
       deposit: row.amount,
-      startTime: options.startTime,
+      startTime,
       endTime,
       cliffTime,
-      cancellable: options.cancellable,
-      pausable: options.pausable,
-      transferable: options.transferable,
+      cancellable,
+      pausable,
+      transferable,
     } };
   }
 
   return {
-    source: options.sender,
+    source: sender,
     operations,
   };
 }
@@ -240,42 +253,6 @@ export async function submitBatchWithRecovery(
   let restored = false;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const outcome = await deps.submit();
-    if (outcome.status === "SUCCESS") {
-      return { attempts: attempt, restored, alreadyLanded: false };
-    }
-    if (outcome.status === "FAILED") {
-      throw new Error("Batch transaction failed on chain; not retrying");
-    }
-    if (outcome.status === "ARCHIVED") {
-      await deps.restore();
-      restored = true;
-      continue;
-    }
+    const outco
 
-    // TIMEOUT / TRY_AGAIN_LATER: determine whether the batch landed.
-    const minLedger = outcome.ledger ?? 0;
-    let read = await deps.readStreamCount();
-    for (let i = 0; read.ledger < minLedger && i < maxSkewReads; i++) {
-      await sleep(backoffMs);
-      read = await deps.readStreamCount();
-    }
-    if (read.ledger < minLedger) {
-      throw new Error(
-        `RPC read skew: node at ledger ${read.ledger} is behind ledger ${minLedger}; cannot confirm batch state`,
-      );
-    }
-    const delta = read.streamCount - baseline;
-    if (delta === BigInt(batchSize)) {
-      return { attempts: attempt, restored, alreadyLanded: true };
-    }
-    if (delta !== 0n) {
-      throw new Error(
-        `Unexpected stream_count delta ${delta} for batch of ${batchSize}; manual reconciliation required`,
-      );
-    }
-    await sleep(backoffMs * attempt);
-  }
-
-  throw new Error(`Batch not confirmed after ${maxAttempts} attempts`);
-}
+/* … truncated 1316 chars — edit only what you need near the top … */

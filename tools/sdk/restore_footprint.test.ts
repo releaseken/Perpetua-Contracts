@@ -74,6 +74,25 @@ describe("RestoreFootprint stream footprint", () => {
     expect(transaction.toXDR()).toContain("AAAA");
     expect(transaction.operations).toHaveLength(1);
   });
+
+  it("rejects invalid transaction fee and timeout bounds", () => {
+    const account = new Account(
+      "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "7",
+    );
+    const key = streamLedgerKey(
+      "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      42,
+    );
+
+    expect(() => buildRestoreFootprintTransaction(account, key, Networks.TESTNET, "0")).toThrow(/fee/);
+    expect(() =>
+      buildRestoreFootprintTransaction(account, key, Networks.TESTNET, "9223372036854775808"),
+    ).toThrow(/fee/);
+    expect(() =>
+      buildRestoreFootprintTransaction(account, key, Networks.TESTNET, "1000000", 0),
+    ).toThrow(/timeoutSeconds/);
+  });
 });
 
 describe("detectArchivedStream", () => {
@@ -229,7 +248,13 @@ describe("restoreAndRetry ledger skew", () => {
 });
 
 import { describe as d2, expect as e2, it as i2 } from "vitest";
-import { MAX_RESTORE_ATTEMPTS, STREAM_KEY_SCHEMA, restoreAndRetry as rr, streamLedgerKey as slk } from "./restore_footprint";
+import {
+  MAX_RESTORE_ATTEMPTS,
+  STREAM_KEY_SCHEMA,
+  detectArchivedStream as detect,
+  restoreAndRetry as rr,
+  streamLedgerKey as slk,
+} from "./restore_footprint";
 
 d2("restore_footprint hardening", () => {
   const C = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -238,10 +263,32 @@ d2("restore_footprint hardening", () => {
     const base = { contractId: C, streamId: 0, source: "", networkPassphrase: "", horizonUrl: "" };
     await e2(rr({ ...base, maxAttempts: MAX_RESTORE_ATTEMPTS + 1 }, read)).rejects.toThrow(/maxAttempts/);
     await e2(rr({ ...base, backoffMs: -1 }, read)).rejects.toThrow(/backoffMs/);
+    await e2(rr({ ...base, backoffMs: 1.5 }, read)).rejects.toThrow(/backoffMs/);
   });
   i2("pins key schema and u64 bounds", () => {
     e2(STREAM_KEY_SCHEMA.variant).toBe("Stream");
     e2(() => slk(C, -1)).toThrow();
     e2(() => slk(C, 18_446_744_073_709_551_616n)).toThrow();
+    e2(() => slk(C, 1.5)).toThrow(/stream_id/);
+    e2(() => slk(C, "1e2")).toThrow(/stream_id/);
+    e2(slk(C, 0)).toBeDefined();
+  });
+  i2("rejects malformed archival snapshots before using them", () => {
+    e2(() => detect(false, -1, 1)).toThrow(/stream_count/);
+    e2(() => detect(false, "not-a-number", 1)).toThrow(/stream_count/);
+    e2(detect(false, 1, 0)).toBe(true);
+  });
+  i2("validates restore parameters before reading state", async () => {
+    const read = vi.fn(async () => ({ streamExists: true, streamCount: 1, value: 1 }));
+    const params = {
+      contractId: C,
+      streamId: 1,
+      source: "",
+      networkPassphrase: "Test SDF Network ; September 2015",
+      horizonUrl: "https://horizon-testnet.stellar.org",
+    };
+
+    await e2(rr(params, read)).rejects.toThrow(/source secret cannot be empty/);
+    e2(read).not.toHaveBeenCalled();
   });
 });

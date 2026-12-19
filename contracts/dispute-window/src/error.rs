@@ -104,6 +104,21 @@ pub enum DisputeError {
     /// The claim entry has already been extended to the maximum TTL for this
     /// ledger; no further extension is possible.
     TtlAlreadyMaximal = 22,
+
+    // --- Input boundary validation (issue #571) ---
+
+    /// A required identifier argument (e.g. a stream ID or window ID) was empty.
+    EmptyIdentifier = 23,
+    /// A numeric quantity argument was zero where a strictly positive value is required.
+    ZeroQuantity = 24,
+    /// A numeric quantity argument was negative or otherwise out of the accepted range.
+    QuantityOutOfRange = 25,
+    /// A caller-supplied payload exceeded the maximum permitted size.
+    PayloadTooLarge = 26,
+    /// A caller-supplied collection contained duplicate entries.
+    DuplicateEntry = 27,
+    /// A caller-supplied argument was malformed and could not be decoded or interpreted.
+    MalformedInput = 28,
 }
 
 impl DisputeError {

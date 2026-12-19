@@ -94,8 +94,8 @@ pub fn compute_vested(
         return Ok(deposited);
     }
 
-    let el_i128 = el as i128;
-    let dur_i128 = duration as i128;
+    let el_i128 = i128::from(el);
+    let dur_i128 = i128::from(duration);
 
     let product = deposited
         .checked_mul(el_i128)

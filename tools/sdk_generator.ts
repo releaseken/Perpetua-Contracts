@@ -9,13 +9,74 @@ const repoRoot = path.resolve(__dirname, "..");
 const abiPath = path.join(repoRoot, "contracts", "stream", "abi", "fluxora_stream.json");
 const outputPath = path.join(repoRoot, "tools", "sdk", "generated", "perpetua-events.ts");
 
-const abiJson = JSON.parse(await fs.readFile(abiPath, "utf8")) as {
-  events: Array<{
-    name: string;
-    topics: Array<{ name: string; type: string }>;
-    data: Array<{ name: string; type: string }>;
-  }>;
-};
+type AbiField = { name: string; type: string };
+type AbiEvent = { name: string; topics: AbiField[]; data: AbiField[] };
+type AbiJson = { events: AbiEvent[] };
+
+function isAbiField(value: unknown): value is AbiField {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { name?: unknown }).name === "string" &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+function isAbiEvent(value: unknown): value is AbiEvent {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const event = value as { name?: unknown; topics?: unknown; data?: unknown };
+  if (typeof event.name !== "string" || event.name.length === 0) {
+    return false;
+  }
+  if (event.topics !== undefined && (!Array.isArray(event.topics) || !event.topics.every(isAbiField))) {
+    return false;
+  }
+  if (event.data !== undefined && (!Array.isArray(event.data) || !event.data.every(isAbiField))) {
+    return false;
+  }
+  return true;
+}
+
+function isAbiJson(value: unknown): value is AbiJson {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as { events?: unknown }).events) &&
+    (value as { events: unknown[] }).events.every(isAbiEvent)
+  );
+}
+
+async function loadAbiJson(filePath: string): Promise<AbiJson> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(filePath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `Failed to read ABI file at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Malformed JSON in ABI file at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  if (!isAbiJson(parsed)) {
+    throw new Error(
+      `Invalid ABI schema in ${filePath}: expected an object with an "events" array of { name, topics?, data? } entries`,
+    );
+  }
+
+  return parsed;
+}
+
+const abiJson = await loadAbiJson(abiPath);
 
 const eventSpecs = abiJson.events.map((event) => ({
   name: event.name,

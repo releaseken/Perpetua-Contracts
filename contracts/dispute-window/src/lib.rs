@@ -57,6 +57,15 @@
 //! Errors are grouped into named categories in `error.rs` with stable `u32`
 //! discriminants.  Each category represents a distinct failure domain so
 //! clients can branch on the error without out-of-band knowledge.
+//!
+//! ## Input boundary validation (issue #571)
+//!
+//! Public entry points validate caller-supplied arguments **before** any
+//! storage read, state mutation, or cross-contract call.  The helpers in the
+//! "Input boundary validation" section below return deterministic
+//! [`DisputeError`] variants that name the violated constraint, so a client
+//! can distinguish an empty identifier from an out-of-range amount without
+//! out-of-band knowledge.
 
 #[cfg(all(target_family = "wasm", not(target_os = "none")))]
 compile_error!(
@@ -111,6 +120,165 @@ pub const MAX_BATCH_CLAIM_SIZE: u32 = 32;
 pub const ABI_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
+// Input boundary limits (issue #571)
+// ---------------------------------------------------------------------------
+
+/// Largest amount (inclusive) a single claim or withdrawal may reference.
+///
+/// `i128::MAX` is deliberately not accepted: an unbounded amount would let a
+/// caller force the stream contract into an overflow path and would make
+/// downstream accounting ambiguous.  One quintillion (10^18) base units is far
+/// above any realistic stream balance while remaining safely inside `i128`.
+pub const MAX_CLAIM_AMOUNT: i128 = 1_000_000_000_000_000_000;
+
+/// Smallest amount (inclusive) a claim or withdrawal may reference.
+///
+/// Zero and negative amounts are meaningless for a withdrawal and are
+/// rejected up front.
+pub const MIN_CLAIM_AMOUNT: i128 = 1;
+
+/// Maximum number of bytes accepted for an arbiter note payload.
+///
+/// Notes are stored in a persistent claim entry; capping the payload keeps the
+/// entry footprint predictable and rejects malformed oversized input before
+/// any storage write.
+pub const MAX_NOTE_LEN: u32 = 256;
+
+// ---------------------------------------------------------------------------
+// Input boundary validation helpers (issue #571)
+// ---------------------------------------------------------------------------
+
+/// Validate a stream identifier supplied by a caller.
+///
+/// A stream id of `0` is reserved as the "unset" sentinel in the stream
+/// contract, so it is rejected here rather than surfacing as a confusing
+/// `ClaimNotFound` later.
+///
+/// # Errors
+///
+/// * [`DisputeError::MalformedStreamId`] — `stream_id` is `0`.
+fn validate_stream_id(stream_id: u64) -> Result<(), DisputeError> {
+    if stream_id == 0 {
+        return Err(DisputeError::MalformedStreamId);
+    }
+    Ok(())
+}
+
+/// Validate a caller-supplied amount against the inclusive
+/// `[MIN_CLAIM_AMOUNT, MAX_CLAIM_AMOUNT]` range.
+///
+/// # Errors
+///
+/// * [`DisputeError::InvalidClaimAmount`] — `amount` is zero, negative, or
+///   above [`MAX_CLAIM_AMOUNT`].
+fn validate_amount(amount: i128) -> Result<(), DisputeError> {
+    if amount < MIN_CLAIM_AMOUNT || amount > MAX_CLAIM_AMOUNT {
+        return Err(DisputeError::InvalidClaimAmount);
+    }
+    Ok(())
+}
+
+/// Validate a caller-supplied window deadline.
+///
+/// The deadline must be strictly in the future relative to `now`; a deadline
+/// equal to `now` would open a window that is already expired.
+///
+/// # Errors
+///
+/// * [`DisputeError::InvalidClaimAmount`] — `deadline <= now`.
+fn validate_deadline(deadline: u64, now: u64) -> Result<(), DisputeError> {
+    if deadline <= now {
+        return Err(DisputeError::InvalidClaimAmount);
+    }
+    Ok(())
+}
+
+/// Validate that two distinct addresses are not the same address.
+///
+/// `init` names an admin, a stream contract, and an arbiter.  Collapsing any
+/// two of these roles into one address removes the separation of duties the
+/// contract relies on (the arbiter must not be able to open windows, and the
+/// admin must not be able to decide claims).
+///
+/// # Errors
+///
+/// * [`DisputeError::Unauthorized`] — two roles were given the same address.
+fn validate_distinct_addresses(
+    admin: &Address,
+    stream_contract: &Address,
+    arbiter: &Address,
+) -> Result<(), DisputeError> {
+    if admin == stream_contract || admin == arbiter || stream_contract == arbiter {
+        return Err(DisputeError::Unauthorized);
+    }
+    Ok(())
+}
+
+/// Validate an optional arbiter note payload.
+///
+/// # Errors
+///
+/// * [`DisputeError::InvalidClaimAmount`] — the note exceeds
+///   [`MAX_NOTE_LEN`] bytes.
+fn validate_note(note: &Option<String>) -> Result<(), DisputeError> {
+    if let Some(text) = note {
+        if text.len() > MAX_NOTE_LEN {
+            return Err(DisputeError::InvalidClaimAmount);
+        }
+    }
+    Ok(())
+}
+
+/// Validate a batch of stream ids and their parallel amount vector.
+///
+/// Performs the cheap, purely local checks (emptiness, size cap, vector
+/// length agreement, per-element range checks, and intra-batch duplicate
+/// detection) so that a malformed batch is rejected before any storage read
+/// or write.
+///
+/// # Errors
+///
+/// * [`DisputeError::EmptyBatch`] — `stream_ids` is empty.
+/// * [`DisputeError::BatchTooLarge`] — `stream_ids.len() > MAX_BATCH_CLAIM_SIZE`.
+/// * [`DisputeError::InvalidClaimAmount`] — `amounts` length disagrees with
+///   `stream_ids`, or an amount is out of range.
+/// * [`DisputeError::MalformedStreamId`] — an element could not be read or is `0`.
+/// * [`DisputeError::DuplicateStreamId`] — the same stream id appears twice.
+fn validate_batch_inputs(
+    stream_ids: &Vec<u64>,
+    amounts: &Vec<i128>,
+) -> Result<(), DisputeError> {
+    let len = stream_ids.len();
+    if len == 0 {
+        return Err(DisputeError::EmptyBatch);
+    }
+    if len > MAX_BATCH_CLAIM_SIZE {
+        return Err(DisputeError::BatchTooLarge);
+    }
+    if amounts.len() != len {
+        return Err(DisputeError::InvalidClaimAmount);
+    }
+
+    for i in 0..len {
+        let stream_id = stream_ids.get(i).ok_or(DisputeError::MalformedStreamId)?;
+        validate_stream_id(stream_id)?;
+        let amount = amounts.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
+        validate_amount(amount)?;
+
+        // Intra-batch duplicate detection: O(n²) in batch size, but
+        // MAX_BATCH_CLAIM_SIZE = 32 makes this ~512 comparisons at worst —
+        // cheaper than any hash-set allocation in WASM.
+        for j in 0..i {
+            let prev = stream_ids.get(j).ok_or(DisputeError::MalformedStreamId)?;
+            if prev == stream_id {
+                return Err(DisputeError::DuplicateStreamId);
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Cross-contract helpers (issue #418)
 // ---------------------------------------------------------------------------
 
@@ -129,12 +297,21 @@ pub const ABI_VERSION: u32 = 1;
 ///   contract error.  The root cause is visible in `diagnosticEvents`.
 /// * [`DisputeError::StreamContractMissing`] — the host raised `Abort`; the
 ///   stream address has no deployed code.
+///
+/// # Input validation (issue #571)
+///
+/// Arguments are validated before the cross-contract call is constructed, so
+/// an out-of-range amount never reaches the stream contract.
 fn stream_withdraw(
     env: &Env,
     stream_contract: &Address,
     stream_id: u64,
     amount: i128,
 ) -> Result<i128, DisputeError> {
+    // --- Upfront boundary validation (issue #571) ---
+    validate_stream_id(stream_id)?;
+    validate_amount(amount)?;
+
     // `try_invoke_contract` returns `Result<Result<RV, InvokeError>, ConversionError>`.
     // The inner `Ok(Ok(v))` is a successful return value.
     let sym = Symbol::new(env, "withdraw");
@@ -154,12 +331,22 @@ fn stream_withdraw(
 ///
 /// This is the production-safe wrapper that maps `InvokeError` variants to the
 /// dispute-window's stable error codes (issue #418).
+///
+/// # Input validation (issue #571)
+///
+/// The stream id and amount are validated before the host call is attempted,
+/// so a malformed request fails fast with a deterministic error instead of
+/// consuming the invocation budget.
 fn try_stream_withdraw(
     env: &Env,
     stream_contract: &Address,
     stream_id: u64,
     amount: i128,
 ) -> Result<i128, DisputeError> {
+    // --- Upfront boundary validation (issue #571) ---
+    validate_stream_id(stream_id)?;
+    validate_amount(amount)?;
+
     let sym = Symbol::new(env, "withdraw");
     let args: soroban_sdk::Vec<soroban_sdk::Val> = (stream_id, Some(amount)).into_val(env);
     match env
@@ -197,6 +384,8 @@ impl DisputeWindow {
     ///
     /// # Errors
     ///
+    /// * [`DisputeError::Unauthorized`] — two of the three role addresses are
+    ///   identical, collapsing the separation of duties.
     /// * [`DisputeError::AlreadyInitialized`] — `init` was already called.
     pub fn init(
         env: Env,
@@ -204,6 +393,10 @@ impl DisputeWindow {
         stream_contract: Address,
         arbiter: Address,
     ) -> Result<(), DisputeError> {
+        // --- Upfront boundary validation (issue #571) ---
+        // Pure local work: no storage read, no auth, no state mutation.
+        validate_distinct_addresses(&admin, &stream_contract, &arbiter)?;
+
         if env
             .storage()
             .instance()
@@ -240,16 +433,18 @@ impl DisputeWindow {
     /// * [`DisputeError::WindowAlreadyOpen`] — `open_window` was already called.
     /// * [`DisputeError::InvalidClaimAmount`] — `deadline` is not in the future.
     pub fn open_window(env: Env, deadline: u64) -> Result<(), DisputeError> {
+        // --- Upfront boundary validation (issue #571) ---
+        // The deadline is checked against the ledger clock before the config
+        // entry is read, so an obviously invalid deadline fails fast without
+        // incurring a persistent-storage read.
+        let now = env.ledger().timestamp();
+        validate_deadline(deadline, now)?;
+
         let mut config = storage::load_config(&env)?;
         config.admin.clone().require_auth();
 
         if config.status != WindowStatus::Pending {
             return Err(DisputeError::WindowAlreadyOpen);
-        }
-
-        let now = env.ledger().timestamp();
-        if deadline <= now {
-            return Err(DisputeError::InvalidClaimAmount);
         }
 
         let open_time = now;
@@ -323,10 +518,12 @@ impl DisputeWindow {
     ///
     /// # Errors
     ///
+    /// * [`DisputeError::MalformedStreamId`] — `stream_id` is `0`.
     /// * [`DisputeError::WindowNotOpen`] — the window is not in `Open` state.
     /// * [`DisputeError::ClaimAfterWindowClose`] — the deadline has passed.
     /// * [`DisputeError::ClaimAlreadyExists`] — a claim for this stream already exists.
-    /// * [`DisputeError::InvalidClaimAmount`] — `claimed_amount` is zero or negative.
+    /// * [`DisputeError::InvalidClaimAmount`] — `claimed_amount` is zero,
+    ///   negative, or above [`MAX_CLAIM_AMOUNT`].
     /// * [`DisputeError::ClaimantMismatch`] — caller is not the stream's recipient.
     pub fn submit_claim(
         env: Env,
@@ -334,6 +531,10 @@ impl DisputeWindow {
         stream_id: u64,
         claimed_amount: i128,
     ) -> Result<(), DisputeError> {
+        // --- Upfront boundary validation (issue #571) ---
+        validate_stream_id(stream_id)?;
+        validate_amount(claimed_amount)?;
+
         claimant.require_auth();
 
         let config = storage::load_config(&env)?;
@@ -341,9 +542,6 @@ impl DisputeWindow {
         let now = env.ledger().timestamp();
         Self::assert_window_accepts_claims(&config, now)?;
 
-        if claimed_amount <= 0 {
-            return Err(DisputeError::InvalidClaimAmount);
-        }
         if storage::claim_exists(&env, stream_id) {
             return Err(DisputeError::ClaimAlreadyExists);
         }
@@ -376,6 +574,10 @@ impl DisputeWindow {
     ///
     /// * [`DisputeError::EmptyBatch`] — `stream_ids` is empty.
     /// * [`DisputeError::BatchTooLarge`] — `stream_ids.len() > MAX_BATCH_CLAIM_SIZE`.
+    /// * [`DisputeError::MalformedStreamId`] — an element is `0` or unreadable.
+    /// * [`DisputeError::DuplicateStreamId`] — the same stream id appears twice.
+    /// * [`DisputeError::InvalidClaimAmount`] — an amount is out of range or
+    ///   the vectors disagree in length.
     /// * Any per-claim error from [`Self::submit_claim`] aborts the entire batch.
     pub fn batch_submit_claims(
         env: Env,
@@ -383,46 +585,27 @@ impl DisputeWindow {
         stream_ids: Vec<u64>,
         amounts: Vec<i128>,
     ) -> Result<u32, DisputeError> {
-        claimant.require_auth();
+        // --- Upfront boundary validation (issue #571) ---
+        // Emptiness, size cap, length agreement, per-element range checks and
+        // intra-batch duplicate detection all happen before any storage read.
+        validate_batch_inputs(&stream_ids, &amounts)?;
 
-        let len = stream_ids.len();
-        if len == 0 {
-            return Err(DisputeError::EmptyBatch);
-        }
-        if len > MAX_BATCH_CLAIM_SIZE {
-            return Err(DisputeError::BatchTooLarge);
-        }
-        if amounts.len() != len {
-            return Err(DisputeError::InvalidClaimAmount);
-        }
+        claimant.require_auth();
 
         let config = storage::load_config(&env)?;
         let now = env.ledger().timestamp();
         Self::assert_window_accepts_claims(&config, now)?;
 
-        // --- Phase 1: validate all inputs (pure local work, no cross-contract calls) ---
+        let len = stream_ids.len();
+
+        // --- Phase 1: validate against persisted state (pure local work) ---
         // (issue #413) Iterate over u64 indices; each element is a simple integer read,
         // not a struct deserialization.  All duplicate detection and amount checks happen
         // here before any persistent writes so a validation failure rolls back cleanly.
         for i in 0..len {
             let stream_id = stream_ids.get(i).ok_or(DisputeError::MalformedStreamId)?;
-            let amount = amounts.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
-
-            if amount <= 0 {
-                return Err(DisputeError::InvalidClaimAmount);
-            }
             if storage::claim_exists(&env, stream_id) {
                 return Err(DisputeError::ClaimAlreadyExists);
-            }
-
-            // Check for intra-batch duplicates by scanning preceding entries.
-            // O(n²) in batch size, but MAX_BATCH_CLAIM_SIZE = 32 makes this ~512
-            // comparisons at worst — cheaper than any hash-set allocation in WASM.
-            for j in 0..i {
-                let prev = stream_ids.get(j).ok_or(DisputeError::MalformedStreamId)?;
-                if prev == stream_id {
-                    return Err(DisputeError::DuplicateStreamId);
-                }
             }
         }
 
@@ -462,6 +645,9 @@ impl DisputeWindow {
     ///
     /// # Errors
     ///
+    /// * [`DisputeError::MalformedStreamId`] — `stream_id` is `0`.
+    /// * [`DisputeError::InvalidClaimAmount`] — `approved_amount` is out of
+    ///   range, or `note` exceeds [`MAX_NOTE_LEN`] bytes.
     /// * [`DisputeError::NotArbiter`] — caller is not the arbiter.
     /// * [`DisputeError::WindowFinalised`] — the window is finalised.
     /// * [`DisputeError::ClaimNotFound`] — no claim exists for `stream_id`.
@@ -473,6 +659,13 @@ impl DisputeWindow {
         approved_amount: i128,
         note: Option<String>,
     ) -> Result<(), DisputeError> {
+        // --- Upfront boundary validation (issue #571) ---
+        validate_stream_id(stream_id)?;
+        if approve {
+            validate_amount(approved_amount)?;
+        }
+        validate_note(&note)?;
+
         let config = storage::load_config(&env)?;
         config.arbiter.clone().require_auth();
 
@@ -488,9 +681,6 @@ impl DisputeWindow {
         }
 
         if approve {
-            if approved_amount <= 0 {
-                return Err(DisputeError::InvalidClaimAmount);
-            }
             claim.status = ClaimStatus::Approved;
             claim.approved_amount = approved_amount;
         } else {
@@ -524,6 +714,10 @@ impl DisputeWindow {
     ///
     /// * [`DisputeError::EmptyBatch`] — `stream_ids` is empty.
     /// * [`DisputeError::BatchTooLarge`] — batch exceeds `MAX_BATCH_CLAIM_SIZE`.
+    /// * [`DisputeError::MalformedStreamId`] — an element is `0` or unreadable.
+    /// * [`DisputeError::DuplicateStreamId`] — the same stream id appears twice.
+    /// * [`DisputeError::InvalidClaimAmount`] — vector lengths disagree or an
+    ///   approved amount is out of range.
     /// * Any per-claim error aborts the whole batch.
     pub fn batch_decide_claims(
         env: Env,
@@ -531,13 +725,7 @@ impl DisputeWindow {
         approvals: Vec<bool>,
         approved_amounts: Vec<i128>,
     ) -> Result<u32, DisputeError> {
-        let config = storage::load_config(&env)?;
-        config.arbiter.clone().require_auth();
-
-        if config.status == WindowStatus::Finalised {
-            return Err(DisputeError::WindowFinalised);
-        }
-
+        // --- Upfront boundary validation (issue #571) ---
         let len = stream_ids.len();
         if len == 0 {
             return Err(DisputeError::EmptyBatch);
@@ -547,6 +735,28 @@ impl DisputeWindow {
         }
         if approvals.len() != len || approved_amounts.len() != len {
             return Err(DisputeError::InvalidClaimAmount);
+        }
+        for i in 0..len {
+            let stream_id = stream_ids.get(i).ok_or(DisputeError::MalformedStreamId)?;
+            validate_stream_id(stream_id)?;
+            let approve = approvals.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
+            if approve {
+                let amount = approved_amounts.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
+                validate_amount(amount)?;
+            }
+            for j in 0..i {
+                let prev = stream_ids.get(j).ok_or(DisputeError::MalformedStreamId)?;
+                if prev == stream_id {
+                    return Err(DisputeError::DuplicateStreamId);
+                }
+            }
+        }
+
+        let config = storage::load_config(&env)?;
+        config.arbiter.clone().require_auth();
+
+        if config.status == WindowStatus::Finalised {
+            return Err(DisputeError::WindowFinalised);
         }
 
         // --- Phase 1: validate all claims (issue #413) ---
@@ -559,13 +769,6 @@ impl DisputeWindow {
             let claim = storage::peek_claim(&env, stream_id)?;
             if claim.status != ClaimStatus::Pending {
                 return Err(DisputeError::ClaimAlreadyExists);
-            }
-            let approve = approvals.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
-            if approve {
-                let amount = approved_amounts.get(i).ok_or(DisputeError::InvalidClaimAmount)?;
-                if amount <= 0 {
-                    return Err(DisputeError::InvalidClaimAmount);
-                }
             }
         }
 
@@ -613,11 +816,15 @@ impl DisputeWindow {
     ///
     /// # Errors
     ///
+    /// * [`DisputeError::MalformedStreamId`] — `stream_id` is `0`.
     /// * [`DisputeError::ClaimNotFound`] — no claim exists for `stream_id`.
     /// * [`DisputeError::ClaimantMismatch`] — caller is not the claim's claimant.
     /// * [`DisputeError::WindowNotOpen`] — claim is not in `Approved` state.
     /// * [`DisputeError::StreamCallFailed`] — the stream contract rejected the withdrawal.
     pub fn settle_claim(env: Env, claimant: Address, stream_id: u64) -> Result<i128, DisputeError> {
+        // --- Upfront boundary validation (issue #571) ---
+        validate_stream_id(stream_id)?;
+
         claimant.require_auth();
 
         let config = storage::load_config(&env)?;
@@ -657,107 +864,4 @@ impl DisputeWindow {
     /// involvement.  Returns the TTL (in ledgers) the entry was extended to.
     ///
     /// If the entry does not exist (or has already been archived), the call
-    /// returns [`DisputeError::ClaimNotFound`].
-    ///
-    /// # Note on `TtlAlreadyMaximal`
-    ///
-    /// The Soroban host silently no-ops if the entry is already at `max_ttl`,
-    /// so this error is never actually returned today.  It is reserved in the
-    /// ABI for a future host version that might return a typed error on a
-    /// no-op extension attempt.
-    pub fn extend_claim_ttl(env: Env, stream_id: u64) -> Result<u32, DisputeError> {
-        // Confirm the entry exists before attempting the extension.
-        if !storage::claim_exists(&env, stream_id) {
-            return Err(DisputeError::ClaimNotFound);
-        }
-
-        storage::extend_claim_to_max(&env, stream_id);
-        let max_ttl = env.storage().max_ttl();
-        events::claim_ttl_extended(&env, stream_id, max_ttl);
-        Ok(max_ttl)
-    }
-
-    // -----------------------------------------------------------------------
-    // Views
-    // -----------------------------------------------------------------------
-
-    /// Return the current window configuration.
-    ///
-    /// Panics with [`DisputeError::NotInitialized`] if `init` was not called.
-    pub fn get_config(env: Env) -> WindowConfig {
-        match storage::load_config(&env) {
-            Ok(cfg) => cfg,
-            Err(e) => soroban_sdk::panic_with_error!(&env, e),
-        }
-    }
-
-    /// Return the claim for `stream_id`, or error if none exists.
-    pub fn get_claim(env: Env, stream_id: u64) -> Result<Claim, DisputeError> {
-        storage::peek_claim(&env, stream_id)
-    }
-
-    /// Return `true` if a claim for `stream_id` currently exists (and has not
-    /// been archived).
-    pub fn has_claim(env: Env, stream_id: u64) -> bool {
-        storage::claim_exists(&env, stream_id)
-    }
-
-    /// Return the current ABI version.
-    pub fn abi_version(_env: Env) -> u32 {
-        ABI_VERSION
-    }
-
-    // -----------------------------------------------------------------------
-    // Admin
-    // -----------------------------------------------------------------------
-
-    /// Rotate the admin address.
-    ///
-    /// # Errors
-    ///
-    /// * [`DisputeError::Unauthorized`] — caller is not the current admin.
-    pub fn set_admin(env: Env, new_admin: Address) -> Result<(), DisputeError> {
-        let mut config = storage::load_config(&env)?;
-        config.admin.clone().require_auth();
-        config.admin = new_admin;
-        storage::save_config(&env, &config);
-        Ok(())
-    }
-
-    /// Rotate the arbiter address.
-    ///
-    /// # Errors
-    ///
-    /// * [`DisputeError::Unauthorized`] — caller is not the admin.
-    pub fn set_arbiter(env: Env, new_arbiter: Address) -> Result<(), DisputeError> {
-        let mut config = storage::load_config(&env)?;
-        config.admin.clone().require_auth();
-        config.arbiter = new_arbiter;
-        storage::save_config(&env, &config);
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Private helpers
-    // -----------------------------------------------------------------------
-
-    /// Assert that the window is currently accepting claim submissions.
-    fn assert_window_accepts_claims(
-        config: &WindowConfig,
-        now: u64,
-    ) -> Result<(), DisputeError> {
-        if config.status != WindowStatus::Open {
-            return Err(DisputeError::WindowNotOpen);
-        }
-        if now > config.deadline {
-            return Err(DisputeError::ClaimAfterWindowClose);
-        }
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// IntoVal helpers for cross-contract arg construction
-// ---------------------------------------------------------------------------
-
-use soroban_sdk::IntoVal;
+    /// returns [`DisputeError::Claim

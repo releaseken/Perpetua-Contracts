@@ -207,3 +207,105 @@ pub fn is_zero_address(env: &Env, addr: &Address) -> bool {
 pub fn is_forbidden_admin(env: &Env, addr: &Address) -> bool {
     is_zero_address(env, addr) || *addr == env.current_contract_address()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Ledger;
+    use soroban_sdk::{Address, Env};
+
+    fn make_config(env: &Env) -> VestingConfig {
+        VestingConfig {
+            admin: Address::generate(env),
+            token: Address::generate(env),
+            min_vesting_duration: 0,
+            max_vesting_duration: 0,
+            paused: false,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // seconds_to_ledgers
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn seconds_to_ledgers_zero_is_zero() {
+        assert_eq!(seconds_to_ledgers(0), 0);
+    }
+
+    #[test]
+    fn seconds_to_ledgers_rounds_up() {
+        assert_eq!(seconds_to_ledgers(1), 1);
+        assert_eq!(seconds_to_ledgers(5), 1);
+        assert_eq!(seconds_to_ledgers(6), 2);
+        assert_eq!(seconds_to_ledgers(10), 2);
+        assert_eq!(seconds_to_ledgers(11), 3);
+    }
+
+    #[test]
+    fn seconds_to_ledgers_saturates_at_u32_max() {
+        assert_eq!(seconds_to_ledgers(u64::MAX), u32::MAX);
+        // Just past the u32::MAX ledger boundary.
+        let over = (u32::MAX as u64) * SECONDS_PER_LEDGER + 1;
+        assert_eq!(seconds_to_ledgers(over), u32::MAX);
+        // Exactly at the boundary stays within range.
+        let exact = (u32::MAX as u64) * SECONDS_PER_LEDGER;
+        assert_eq!(seconds_to_ledgers(exact), u32::MAX);
+    }
+
+    // -----------------------------------------------------------------------
+    // max_entry_ttl / extend_instance
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn max_entry_ttl_matches_env() {
+        let env = Env::default();
+        assert_eq!(max_entry_ttl(&env), env.storage().max_ttl());
+    }
+
+    #[test]
+    fn extend_instance_pins_instance_ttl_to_max() {
+        let env = Env::default();
+        env.storage().instance().set(&DataKey::NextScheduleId, &0u64);
+        extend_instance(&env);
+        let ttl = env.storage().instance().get_ttl();
+        assert_eq!(ttl, env.storage().max_ttl());
+    }
+
+    // -----------------------------------------------------------------------
+    // load_config / save_config
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn load_config_missing_returns_not_initialized() {
+        let env = Env::default();
+        let err = load_config(&env).unwrap_err();
+        assert_eq!(err, Error::NotInitialized);
+    }
+
+    #[test]
+    fn save_then_load_config_roundtrips() {
+        let env = Env::default();
+        let config = make_config(&env);
+        save_config(&env, &config);
+        let loaded = load_config(&env).unwrap();
+        assert_eq!(loaded.admin, config.admin);
+        assert_eq!(loaded.token, config.token);
+        assert_eq!(loaded.min_vesting_duration, config.min_vesting_duration);
+        assert_eq!(loaded.max_vesting_duration, config.max_vesting_duration);
+        assert_eq!(loaded.paused, config.paused);
+    }
+
+    #[test]
+    fn load_config_extends_instance_ttl() {
+        let env = Env::default();
+        let config = make_config(&env);
+        save_config(&env, &config);
+        // Advance the ledger so the instance TTL is no longer at max.
+        env.ledger().with_mut(|l| {
+            l.sequence_number += 10;
+        });
+        let _ = load_config(&env).unwrap();
+        assert_eq!(env.storage().instance().get_ttl(), env.storage().max_ttl());
+    }
+}
