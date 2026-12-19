@@ -57,7 +57,7 @@ done
 
 latest_ledger() {
     local response
-    response=$(curl -sS -m 10 -X POST "$RPC_URL" \
+    response=$(curl -fsS --connect-timeout 10 --max-time 15 -X POST "$RPC_URL" \
         -H 'Content-Type: application/json' \
         -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}') || {
         echo "RPC request failed: $RPC_URL" >&2
