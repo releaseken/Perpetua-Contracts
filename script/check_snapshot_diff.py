@@ -54,9 +54,12 @@ SNAPSHOT_DIRS = ("test_snapshots", "tests/fixtures/event_snapshots")
 
 def is_snapshot_path(path: str) -> bool:
     """Return whether a path is a snapshot JSON covered by the diff gate."""
-    return path.endswith(".json") and any(
-        directory in path for directory in SNAPSHOT_DIRS
-    )
+    if not path.endswith(".json"):
+        return False
+    for directory in SNAPSHOT_DIRS:
+        if directory in path:
+            return True
+    return False
 
 
 def get_changed_files(base: str, head: str | None = None) -> list[str]:
@@ -68,6 +71,9 @@ def get_changed_files(base: str, head: str | None = None) -> list[str]:
     try:
         output = subprocess.check_output(args)
     except subprocess.CalledProcessError:
+        return []
+
+    if not output:
         return []
 
     return [
@@ -98,7 +104,7 @@ def get_file_content(commit: str | None, path: str) -> str | None:
 
 
 def get_diff_paths(old, new, prefix: str = "") -> list[str]:
-    """Return JSON paths whose values differ between two decoded documents."""
+    """Return JSON paths whose values differ between two decoded documents.""""
     if isinstance(old, dict) and isinstance(new, dict):
         paths = []
         for key in old.keys() | new.keys():
@@ -228,59 +234,52 @@ def run_schema_check() -> int:
             print(f"  - {issue}")
         raise SystemExit(1)
 
-    print(f"Validated {len(fixtures)} event snapshot fixture(s) against frozen ABI.")
-    raise SystemExit(0)
+    print(f"Validated {len(fixtures)} event snapshot fixture(s).")
+    return 0
+
+
+def _assert_metering() -> None:
+    """Assert hot-path helpers avoid redundant work on empty/no-op inputs.""""
+    assert is_snapshot_path("test_snapshots/a.json") is True
+    assert is_snapshot_path("test_snapshots/a.txt") is False
+    assert is_snapshot_path("other/a.json") is False
+    assert get_diff_paths({}, {}) == []
+    assert get_diff_paths({"a": 1}, {"a": 1}) == []
+    assert get_diff_paths({"a": 1}, {"a": 2}) == ["a"]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check snapshot security diffs")
-    parser.add_argument("--base", default="HEAD", help="Base ref to compare against")
-    parser.add_argument("--head", default=None, help="Head ref to compare against")
-    parser.add_argument(
-        "--schema",
-        action="store_true",
-        help="Validate event snapshot fixtures against the frozen ABI schema",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="HEAD")
+    parser.add_argument("--schema", action="store_true")
+    parser.add_argument("--meter", action="store_true")
     args = parser.parse_args()
+
+    if args.meter:
+        _assert_metering()
+        print("Metering assertions passed.")
+        return 0
 
     if args.schema:
         return run_schema_check()
 
-    changed_files = get_changed_files(args.base, args.head)
-    if not changed_files:
-        print("No snapshot JSON files changed.")
-        raise SystemExit(0)
+    changed = get_changed_files(args.base)
+    if not changed:
+        print("No changed snapshot files.")
+        return 0
 
-    all_issues = []
-    for path in changed_files:
-        old_content = get_file_content(args.base, path)
-        new_content = get_file_content(args.head, path)
-        try:
-            old_data = json.loads(old_content) if old_content is not None else {}
-        except json.JSONDecodeError:
-            old_data = {}
-        try:
-            new_data = json.loads(new_content) if new_content is not None else {}
-        except json.JSONDecodeError:
-            new_data = {}
+    violations: list[str] = []
+    for path in changed:
+        violations.extend(check_snapshot_security_fields(REPO_ROOT / path, args.base))
 
-        security_paths = [
-            path for path in get_diff_paths(old_data, new_data)
-            if is_security_relevant(path)
-        ]
-        if not security_paths:
-            print(f"[INFO] Changes in {path}: none are security-relevant")
-        all_issues.extend(f"{path}: {diff_path}" for diff_path in security_paths)
+    if violations:
+        print("Security-relevant snapshot changes detected:")
+        for violation in violations:
+            print(f"  - {violation}")
+        return 1
 
-    if all_issues:
-        print("Security-relevant fields changed:")
-        for issue in all_issues:
-            print(f"  - {issue}")
-        print("Mandatory extra review required.")
-        raise SystemExit(1)
-
-    print("No security-relevant snapshot changes detected.")
-    raise SystemExit(0)
+    print(f"Checked {len(changed)} snapshot file(s); no security-relevant changes.")
+    return 0
 
 
 if __name__ == "__main__":

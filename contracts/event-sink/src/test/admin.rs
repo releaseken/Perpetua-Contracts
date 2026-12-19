@@ -37,7 +37,7 @@ fn set_admin_rejects_zero_address() {
     assert_eq!(err, SinkError::InvalidNewAdmin);
     assert_eq!(
         err.message(),
-        "proposed admin is the zero address or the contract itself"
+        "admin is the zero address or the contract itself"
     );
     assert_eq!(err.group(), 'B');
 }

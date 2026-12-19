@@ -70,9 +70,35 @@ use soroban_sdk::{
 /// Maximum number of schedules one batch call may process.
 pub const MAX_BATCH_SIZE: u32 = 16;
 
+const ZERO_ADDRESS: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
 // ---------------------------------------------------------------------------
 // Token transfer helper
 // ---------------------------------------------------------------------------
+
+fn is_zero_address(env: &Env, addr: &Address) -> bool {
+    let zero = Address::from_string(&soroban_sdk::String::from_str(env, ZERO_ADDRESS));
+    *addr == zero
+}
+
+fn is_forbidden_address(env: &Env, addr: &Address) -> bool {
+    is_zero_address(env, addr) || *addr == env.current_contract_address()
+}
+
+fn validate_token_transfer(
+    env: &Env,
+    token: &Address,
+    from: &Address,
+    amount: i128,
+) -> Result<(), Error> {
+    if is_forbidden_address(env, token) || is_zero_address(env, from) {
+        return Err(Error::InvalidRoleAddress);
+    }
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    Ok(())
+}
 
 fn token_transfer(
     env: &Env,
@@ -81,6 +107,7 @@ fn token_transfer(
     to: MuxedAddress,
     amount: &i128,
 ) -> Result<(), Error> {
+    validate_token_transfer(env, token, from, *amount)?;
     match token::TokenClient::new(env, token).try_transfer(from, &to, amount) {
         Ok(Ok(())) => Ok(()),
         Err(Err(InvokeError::Contract(_))) | Ok(Err(_)) | Err(Ok(_)) => {
@@ -115,6 +142,7 @@ impl CliffVesting {
         revoker: Address,
         pauser: Address,
     ) -> Result<(), Error> {
+        Self::validate_init_params(&env, &admin, &creator, &revoker, &pauser)?;
         if env.storage().instance().has(&DataKey::Config) {
             return Err(Error::AlreadyInitialized);
         }
@@ -165,6 +193,17 @@ impl CliffVesting {
         end_time: u64,
         cliff_time: u64,
     ) -> Result<u64, Error> {
+        Self::validate_schedule_params(
+            &env,
+            &grantor,
+            &beneficiary,
+            &token,
+            deposit,
+            start_time,
+            end_time,
+            cliff_time,
+        )?;
+
         // Role check: caller must be the registered creator.
         let config = storage::load_config(&env)?;
         if creator != config.creator {
@@ -182,16 +221,6 @@ impl CliffVesting {
             )
                 .into_val(&env),
         );
-
-        Self::validate_schedule_params(
-            &env,
-            &grantor,
-            &beneficiary,
-            deposit,
-            start_time,
-            end_time,
-            cliff_time,
-        )?;
 
         let schedule_id = storage::allocate_schedule_id(&env)?;
         let schedule = VestingSchedule {
@@ -251,6 +280,17 @@ impl CliffVesting {
         end_times: Vec<u64>,
         cliff_times: Vec<u64>,
     ) -> Result<Vec<u64>, Error> {
+        Self::validate_batch_input(
+            &env,
+            &grantors,
+            &beneficiaries,
+            &tokens,
+            &deposits,
+            &start_times,
+            &end_times,
+            &cliff_times,
+        )?;
+
         let config = storage::load_config(&env)?;
         if creator != config.creator {
             return Err(Error::Unauthorized);
@@ -268,36 +308,8 @@ impl CliffVesting {
                 .into_val(&env),
         );
 
-        let n = grantors.len();
-        if n == 0 {
-            return Err(Error::EmptyBatch);
-        }
-        if n > MAX_BATCH_SIZE {
-            return Err(Error::BatchTooLarge);
-        }
-
-        // --- Pre-flight validation (no storage mutations) ---
-        // Issue #404: each parameter vector is iterated once; no deserialization
-        // of persistent storage entries occurs here.
-        for i in 0..n {
-            let grantor = grantors.get_unchecked(i);
-            let beneficiary = beneficiaries.get_unchecked(i);
-            let deposit = deposits.get_unchecked(i);
-            let start = start_times.get_unchecked(i);
-            let end = end_times.get_unchecked(i);
-            let cliff = cliff_times.get_unchecked(i);
-            Self::validate_schedule_params(
-                &env,
-                &grantor,
-                &beneficiary,
-                deposit,
-                start,
-                end,
-                cliff,
-            )?;
-        }
-
         // --- Execution (all validations passed) ---
+        let n = grantors.len();
         let mut ids = Vec::new(&env);
         for i in 0..n {
             let grantor = grantors.get_unchecked(i);
@@ -786,12 +798,18 @@ impl CliffVesting {
         env: &Env,
         grantor: &Address,
         beneficiary: &Address,
+        token: &Address,
         deposit: i128,
         start_time: u64,
         end_time: u64,
         cliff_time: u64,
     ) -> Result<(), Error> {
-        let _ = env; // env may be used for future chain-state checks
+        if is_forbidden_address(env, grantor)
+            || is_forbidden_address(env, beneficiary)
+            || is_forbidden_address(env, token)
+        {
+            return Err(Error::InvalidRoleAddress);
+        }
         if grantor == beneficiary {
             return Err(Error::SelfVest);
         }
@@ -813,6 +831,65 @@ impl CliffVesting {
         deposit
             .checked_mul(total_duration as i128)
             .ok_or(Error::Overflow)?;
+        Ok(())
+    }
+
+    fn validate_init_params(
+        env: &Env,
+        admin: &Address,
+        creator: &Address,
+        revoker: &Address,
+        pauser: &Address,
+    ) -> Result<(), Error> {
+        if is_forbidden_address(env, admin)
+            || is_forbidden_address(env, creator)
+            || is_forbidden_address(env, revoker)
+            || is_forbidden_address(env, pauser)
+        {
+            return Err(Error::InvalidRoleAddress);
+        }
+        Ok(())
+    }
+
+    fn validate_batch_input(
+        env: &Env,
+        grantors: &Vec<Address>,
+        beneficiaries: &Vec<Address>,
+        tokens: &Vec<Address>,
+        deposits: &Vec<i128>,
+        start_times: &Vec<u64>,
+        end_times: &Vec<u64>,
+        cliff_times: &Vec<u64>,
+    ) -> Result<(), Error> {
+        let n = grantors.len();
+        if n == 0 {
+            return Err(Error::EmptyBatch);
+        }
+        if n > MAX_BATCH_SIZE {
+            return Err(Error::BatchTooLarge);
+        }
+        if beneficiaries.len() != n
+            || tokens.len() != n
+            || deposits.len() != n
+            || start_times.len() != n
+            || end_times.len() != n
+            || cliff_times.len() != n
+        {
+            return Err(Error::LengthMismatch);
+        }
+
+        for i in 0..n {
+            Self::validate_schedule_params(
+                env,
+                &grantors.get_unchecked(i),
+                &beneficiaries.get_unchecked(i),
+                &tokens.get_unchecked(i),
+                deposits.get_unchecked(i),
+                start_times.get_unchecked(i),
+                end_times.get_unchecked(i),
+                cliff_times.get_unchecked(i),
+            )?;
+        }
         Ok(())
     }
 

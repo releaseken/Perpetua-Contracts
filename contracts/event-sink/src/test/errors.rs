@@ -160,6 +160,40 @@ fn error_message_view_returns_empty_for_unknown_discriminant() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn init_rejects_forbidden_admin_before_initialized_state_check() {
+    let h = Harness::new();
+    let zero = Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    let zero_error = h.client.try_init(&zero).unwrap_err().unwrap();
+    assert_eq!(zero_error, SinkError::InvalidNewAdmin);
+
+    let contract_error = h.client.try_init(&h.contract_id).unwrap_err().unwrap();
+    assert_eq!(contract_error, SinkError::InvalidNewAdmin);
+}
+
+#[test]
+fn emit_validates_entry_before_auth_or_storage_checks() {
+    let h = Harness::new();
+    let invalid_entry = SinkEntry {
+        source_contract: h.emitter.clone(),
+        topic: Symbol::new(&h.env, "test_event"),
+        sequence: 0,
+        payload: Bytes::new(&h.env),
+    };
+
+    let err = h
+        .client
+        .try_emit(&h.other, &invalid_entry)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, SinkError::InvalidSequence);
+    assert_eq!(h.client.entry_count(), 0);
+}
+
+#[test]
 fn emit_rejects_unregistered_emitter_with_correct_error() {
     let h = Harness::new();
     let entry = h.entry(1);

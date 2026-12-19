@@ -96,6 +96,42 @@ impl FeeAccrual {
         storage::clear_executing(env);
     }
 
+    fn validate_init_params(
+        env: &Env,
+        admin: &Address,
+        fee_admin: &Address,
+        fee_collector: &Address,
+        emergency_admin: &Address,
+        fee_recipient: &Address,
+        protocol_fee_bps: u32,
+        keeper_split_bps: u32,
+    ) -> Result<(), FeeError> {
+        if protocol_fee_bps > 10_000 || keeper_split_bps > 10_000 {
+            return Err(FeeError::InvalidBpsRate);
+        }
+        if storage::is_forbidden_admin(env, admin)
+            || storage::is_forbidden_admin(env, fee_admin)
+            || storage::is_forbidden_admin(env, fee_collector)
+            || storage::is_forbidden_admin(env, emergency_admin)
+        {
+            return Err(FeeError::InvalidRoleAddress);
+        }
+        if storage::is_zero_address(env, fee_recipient) {
+            return Err(FeeError::InvalidFeeRecipient);
+        }
+        Ok(())
+    }
+
+    fn validate_accrue_fee_input(stream_id: u64, gross_amount: i128) -> Result<(), FeeError> {
+        if stream_id == 0 {
+            return Err(FeeError::InvalidStreamId);
+        }
+        if gross_amount <= 0 {
+            return Err(FeeError::InvalidAmount);
+        }
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Initialization
     // -----------------------------------------------------------------------
@@ -111,24 +147,20 @@ impl FeeAccrual {
         protocol_fee_bps: u32,
         keeper_split_bps: u32,
     ) -> Result<(), FeeError> {
+        Self::validate_init_params(
+            &env,
+            &admin,
+            &fee_admin,
+            &fee_collector,
+            &emergency_admin,
+            &fee_recipient,
+            protocol_fee_bps,
+            keeper_split_bps,
+        )?;
         if env.storage().instance().has(&DataKey::Config) {
             return Err(FeeError::AlreadyInitialized);
         }
         admin.require_auth();
-
-        if protocol_fee_bps > 10_000 || keeper_split_bps > 10_000 {
-            return Err(FeeError::InvalidBpsRate);
-        }
-        if storage::is_forbidden_admin(&env, &admin)
-            || storage::is_forbidden_admin(&env, &fee_admin)
-            || storage::is_forbidden_admin(&env, &fee_collector)
-            || storage::is_forbidden_admin(&env, &emergency_admin)
-        {
-            return Err(FeeError::InvalidRoleAddress);
-        }
-        if storage::is_zero_address(&env, &fee_recipient) {
-            return Err(FeeError::InvalidFeeRecipient);
-        }
 
         let event_fee_admin = fee_admin.clone();
         let event_fee_recipient = fee_recipient.clone();
@@ -172,6 +204,7 @@ impl FeeAccrual {
         stream_id: u64,
         gross_amount: i128,
     ) -> Result<AccruedFeeBreakdown, FeeError> {
+        Self::validate_accrue_fee_input(stream_id, gross_amount)?;
         caller.require_auth();
         Self::enter_executing(&env)?;
 
@@ -195,13 +228,6 @@ impl FeeAccrual {
         if caller != &config.fee_collector {
             return Err(FeeError::UnauthorizedRole);
         }
-        if stream_id == 0 {
-            return Err(FeeError::InvalidStreamId);
-        }
-        if gross_amount <= 0 {
-            return Err(FeeError::ArithmeticOverflow);
-        }
-
         let mut record = storage::get_stream_fee(env, stream_id).unwrap_or(StreamFeeRecord {
             stream_id,
             total_processed: 0,
@@ -876,15 +902,15 @@ impl FeeAccrual {
     // -----------------------------------------------------------------------
 
     pub fn get_config(env: Env) -> Result<FeeConfig, FeeError> {
-        storage::load_config(&env)
+        storage::peek_config(&env)
     }
 
     pub fn get_stream_fee(env: Env, stream_id: u64) -> Option<StreamFeeRecord> {
-        storage::get_stream_fee(&env, stream_id)
+        storage::peek_stream_fee(&env, stream_id)
     }
 
     pub fn get_stream_fee_record(env: Env, stream_id: u64) -> Result<StreamFeeRecord, FeeError> {
-        storage::get_stream_fee(&env, stream_id).ok_or(FeeError::FeeRecordNotFound)
+        storage::peek_stream_fee(&env, stream_id).ok_or(FeeError::FeeRecordNotFound)
     }
 
     pub fn total_protocol_fees(env: Env) -> i128 {

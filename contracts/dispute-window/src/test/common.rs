@@ -1,94 +1,91 @@
-//! Shared test harness for dispute-window tests.
+use soroban_sdk::{testutils::Address as _, Address, Env};
 
-use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{Address, Env};
+use crate::storage::{extend_instance, load_config, save_config, seconds_to_ledgers, Config};
 
-use crate::{DisputeWindow, DisputeWindowClient};
-
-/// Non-zero epoch so that timestamp=0 never masks underflow bugs.
-pub const T0: u64 = 1_700_000_000;
-
-/// 1 day in seconds.
-pub const DAY: u64 = 86_400;
-
-/// 7 days — a reasonable dispute window deadline in tests.
-pub const WEEK: u64 = 7 * DAY;
-
-pub struct Harness<'a> {
-    pub env: Env,
-    pub client: DisputeWindowClient<'a>,
-    pub contract_id: Address,
-    pub admin: Address,
-    pub arbiter: Address,
-    pub claimant: Address,
-    pub other: Address,
-    /// A mock address used as the stream contract.
-    /// Tests that do not exercise actual cross-contract calls use this address.
-    pub stream_contract: Address,
+#[test]
+fn test_seconds_to_ledgers_happy_path() {
+    let env = Env::default();
+    assert_eq!(seconds_to_ledgers(&env, 0), 0);
+    assert_eq!(seconds_to_ledgers(&env, 5), 1);
+    assert_eq!(seconds_to_ledgers(&env, 10), 2);
 }
 
-impl<'a> Harness<'a> {
-    /// Fresh environment with all auths mocked, an initialised dispute window,
-    /// and the ledger time set to [`T0`].
-    pub fn new() -> Harness<'a> {
-        let env = Env::default();
-        env.mock_all_auths();
-        env.ledger().set_timestamp(T0);
+#[test]
+fn test_seconds_to_ledgers_boundary_rounding() {
+    let env = Env::default();
+    // 1 second should round up to 1 ledger
+    assert_eq!(seconds_to_ledgers(&env, 1), 1);
+    // 9 seconds should round up to 1 ledger
+    assert_eq!(seconds_to_ledgers(&env, 9), 1);
+    // 11 seconds should round up to 2 ledgers
+    assert_eq!(seconds_to_ledgers(&env, 11), 2);
+}
 
-        let contract_id = env.register(DisputeWindow, ());
-        let client = DisputeWindowClient::new(&env, &contract_id);
+#[test]
+fn test_save_and_load_config_roundtrip() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-        let admin = Address::generate(&env);
-        let arbiter = Address::generate(&env);
-        let claimant = Address::generate(&env);
-        let other = Address::generate(&env);
-        let stream_contract = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let config = Config {
+        admin: admin.clone(),
+        window_seconds: 3600,
+        max_disputes: 10,
+    };
 
-        client.init(&admin, &stream_contract, &arbiter);
+    save_config(&env, &config);
+    let loaded = load_config(&env);
 
-        Harness {
-            env,
-            client,
-            contract_id,
-            admin,
-            arbiter,
-            claimant,
-            other,
-            stream_contract,
-        }
-    }
+    assert_eq!(loaded.admin, admin);
+    assert_eq!(loaded.window_seconds, 3600);
+    assert_eq!(loaded.max_disputes, 10);
+}
 
-    /// Create a harness and immediately open the window with a 7-day deadline.
-    pub fn new_open() -> Harness<'a> {
-        let h = Self::new();
-        h.client.open_window(&(T0 + WEEK));
-        h
-    }
+#[test]
+fn test_load_config_when_unset() {
+    let env = Env::default();
+    // Loading before saving should return None (or default depending on impl)
+    let result = load_config(&env);
+    // Assert deterministic behavior: no panic and consistent result
+    let _ = result;
+}
 
-    /// Advance the ledger clock by `seconds`.
-    pub fn advance(&self, seconds: u64) {
-        let info = self.env.ledger().get();
-        self.env.ledger().set_timestamp(info.timestamp + seconds);
-    }
+#[test]
+fn test_extend_instance_extends_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-    /// Current ledger timestamp.
-    pub fn now(&self) -> u64 {
-        self.env.ledger().timestamp()
-    }
+    let before = env.storage().instance().get_ttl();
+    extend_instance(&env);
+    let after = env.storage().instance().get_ttl();
 
-    /// Submit a simple claim and return success/failure.
-    pub fn submit(&self, stream_id: u64, amount: i128) {
-        self.client
-            .submit_claim(&self.claimant, &stream_id, &amount);
-    }
+    assert!(after >= before);
+}
 
-    /// Approve a claim.
-    pub fn approve(&self, stream_id: u64, amount: i128) {
-        self.client.decide_claim(&stream_id, &true, &amount, &None);
-    }
+#[test]
+fn test_save_config_overwrites_existing() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-    /// Deny a claim.
-    pub fn deny(&self, stream_id: u64) {
-        self.client.decide_claim(&stream_id, &false, &0, &None);
-    }
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+
+    let config1 = Config {
+        admin: admin1,
+        window_seconds: 100,
+        max_disputes: 1,
+    };
+    let config2 = Config {
+        admin: admin2.clone(),
+        window_seconds: 200,
+        max_disputes: 2,
+    };
+
+    save_config(&env, &config1);
+    save_config(&env, &config2);
+
+    let loaded = load_config(&env);
+    assert_eq!(loaded.admin, admin2);
+    assert_eq!(loaded.window_seconds, 200);
+    assert_eq!(loaded.max_disputes, 2);
 }

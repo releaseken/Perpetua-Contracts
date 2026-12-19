@@ -59,6 +59,8 @@ target in issue #57. See docs/ABI.md for why that target is not a real
 constraint and why no optimisation is warranted.
 """
 
+import re
+
 # --- Deterministic error variants ---------------------------------------
 
 class ByteBudgetError(ValueError):
@@ -69,6 +71,12 @@ class ByteBudgetError(ValueError):
     """
 
     def __init__(self, code, message):
+        if not isinstance(code, str) or not re.fullmatch(r"E_[A-Z0-9_]+", code):
+            raise ValueError("error code must match E_[A-Z0-9_]+")
+        if not isinstance(message, str):
+            raise TypeError(f"error message must be str, got {type(message).__name__}")
+        if not message.strip():
+            raise ValueError("error message must not be empty")
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
@@ -86,13 +94,29 @@ def pad4(n):
     return n + ((4 - n % 4) % 4)
 
 
-def u32(_v):                    # SCV_U32 -> uint32
-    """Encoded size of an ``SCV_U32`` value (discriminant + uint32)."""
+def _validate_unsigned(value, bits):
+    code = f"E_U{bits}"
+    if type(value) is not int:
+        raise ByteBudgetError(
+            f"{code}_TYPE",
+            f"u{bits} value must be an int, got {type(value).__name__}",
+        )
+    if value < 0 or value >= 1 << bits:
+        raise ByteBudgetError(
+            f"{code}_RANGE",
+            f"u{bits} value must be in [0, {1 << bits}), got {value}",
+        )
+
+
+def u32(value):                  # SCV_U32 -> uint32
+    """Encoded size of a uint32 SCVal; reject values outside its unsigned range."""
+    _validate_unsigned(value, 32)
     return 4 + 4
 
 
-def u64(_v):                    # SCV_U64 -> uint64
-    """Encoded size of an ``SCV_U64`` value (discriminant + uint64)."""
+def u64(value):                  # SCV_U64 -> uint64
+    """Encoded size of a uint64 SCVal; reject values outside its unsigned range."""
+    _validate_unsigned(value, 64)
     return 4 + 8
 
 
@@ -110,12 +134,14 @@ _SYM_CACHE = {}
 
 
 def sym(name):                  # SCV_SYMBOL -> SCSymbol, a string<32>
-    cached = _SYM_CACHE.get(name)
-    if cached is not None:
-        return cached
     if not isinstance(name, str):
         raise ByteBudgetError(
             "E_SYM_TYPE", f"symbol name must be str, got {type(name).__name__}")
+    if not name:
+        raise ByteBudgetError("E_SYM_EMPTY", "symbol name must not be empty")
+    cached = _SYM_CACHE.get(name)
+    if cached is not None:
+        return cached
     b = name.encode("utf-8")
     if len(b) > 32:
         raise ByteBudgetError(

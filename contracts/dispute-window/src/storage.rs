@@ -199,3 +199,169 @@ pub fn claim_exists(env: &Env, stream_id: u64) -> bool {
         .persistent()
         .has(&DataKey::Claim(stream_id))
 }
+
+// ---------------------------------------------------------------------------
+// Unit tests (issue #612)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Ledger;
+    use soroban_sdk::{Address, Env};
+
+    fn sample_config(env: &Env) -> WindowConfig {
+        WindowConfig {
+            admin: Address::generate(env),
+            arbiter: Address::generate(env),
+            window_seconds: 3_600,
+            created_at: 1_000,
+        }
+    }
+
+    // --- seconds_to_ledgers -------------------------------------------------
+
+    #[test]
+    fn seconds_to_ledgers_zero_is_zero() {
+        assert_eq!(seconds_to_ledgers(0), 0);
+    }
+
+    #[test]
+    fn seconds_to_ledgers_rounds_up() {
+        assert_eq!(seconds_to_ledgers(1), 1);
+        assert_eq!(seconds_to_ledgers(5), 1);
+        assert_eq!(seconds_to_ledgers(6), 2);
+        assert_eq!(seconds_to_ledgers(10), 2);
+        assert_eq!(seconds_to_ledgers(11), 3);
+    }
+
+    #[test]
+    fn seconds_to_ledgers_saturates_at_u32_max() {
+        assert_eq!(seconds_to_ledgers(u64::MAX), u32::MAX);
+        let just_over = (u32::MAX as u64) * SECONDS_PER_LEDGER + 1;
+        assert_eq!(seconds_to_ledgers(just_over), u32::MAX);
+    }
+
+    #[test]
+    fn seconds_to_ledgers_exact_boundary() {
+        let exact = (u32::MAX as u64) * SECONDS_PER_LEDGER;
+        assert_eq!(seconds_to_ledgers(exact), u32::MAX);
+    }
+
+    // --- extend_instance ----------------------------------------------------
+
+    #[test]
+    fn extend_instance_pins_instance_to_max_ttl() {
+        let env = Env::default();
+        env.storage().instance().set(&DataKey::Config, &sample_config(&env));
+        extend_instance(&env);
+        let ttl = env.storage().instance().get_ttl();
+        assert_eq!(ttl, env.storage().max_ttl());
+    }
+
+    // --- save_config / load_config -----------------------------------------
+
+    #[test]
+    fn load_config_missing_returns_not_initialized() {
+        let env = Env::default();
+        let err = load_config(&env).unwrap_err();
+        assert_eq!(err, DisputeError::NotInitialized);
+    }
+
+    #[test]
+    fn save_then_load_config_round_trips() {
+        let env = Env::default();
+        let cfg = sample_config(&env);
+        save_config(&env, &cfg);
+        let loaded = load_config(&env).unwrap();
+        assert_eq!(loaded.admin, cfg.admin);
+        assert_eq!(loaded.arbiter, cfg.arbiter);
+        assert_eq!(loaded.window_seconds, cfg.window_seconds);
+        assert_eq!(loaded.created_at, cfg.created_at);
+    }
+
+    #[test]
+    fn save_config_overwrites_previous_value() {
+        let env = Env::default();
+        let first = sample_config(&env);
+        save_config(&env, &first);
+        let mut second = sample_config(&env);
+        second.window_seconds = 7_200;
+        save_config(&env, &second);
+        let loaded = load_config(&env).unwrap();
+        assert_eq!(loaded.window_seconds, 7_200);
+    }
+
+    #[test]
+    fn save_config_extends_instance_ttl() {
+        let env = Env::default();
+        let cfg = sample_config(&env);
+        save_config(&env, &cfg);
+        assert_eq!(env.storage().instance().get_ttl(), env.storage().max_ttl());
+    }
+
+    #[test]
+    fn load_config_extends_instance_ttl() {
+        let env = Env::default();
+        let cfg = sample_config(&env);
+        save_config(&env, &cfg);
+        // Advance the ledger so the instance TTL is no longer at max.
+        env.ledger().with_mut(|l| {
+            l.sequence_number += 1;
+        });
+        let _ = load_config(&env).unwrap();
+        assert_eq!(env.storage().instance().get_ttl(), env.storage().max_ttl());
+    }
+
+    // --- claim helpers (issue #417 surface) --------------------------------
+
+    #[test]
+    fn claim_ttl_target_floors_at_min() {
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.timestamp = 10_000;
+        });
+        // Deadline in the past: remaining is 0, buffer alone applies.
+        let target = claim_ttl_target(&env, 0);
+        assert!(target >= MIN_CLAIM_TTL_LEDGERS.min(env.storage().max_ttl()));
+        assert!(target <= env.storage().max_ttl());
+    }
+
+    #[test]
+    fn claim_ttl_target_clamps_to_max_ttl() {
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.timestamp = 0;
+        });
+        let target = claim_ttl_target(&env, u64::MAX);
+        assert_eq!(target, env.storage().max_ttl());
+    }
+
+    #[test]
+    fn load_claim_missing_returns_claim_not_found() {
+        let env = Env::default();
+        let err = load_claim(&env, 42, 1_000).unwrap_err();
+        assert_eq!(err, DisputeError::ClaimNotFound);
+    }
+
+    #[test]
+    fn peek_claim_missing_returns_claim_not_found() {
+        let env = Env::default();
+        let err = peek_claim(&env, 42).unwrap_err();
+        assert_eq!(err, DisputeError::ClaimNotFound);
+    }
+
+    #[test]
+    fn claim_exists_reflects_presence() {
+        let env = Env::default();
+        assert!(!claim_exists(&env, 7));
+        let claim = Claim {
+            stream_id: 7,
+            claimant: Address::generate(&env),
+            amount: 100,
+            submitted_at: 0,
+        };
+        save_claim(&env, 7, &claim, 1_000);
+        assert!(claim_exists(&env, 7));
+    }
+}

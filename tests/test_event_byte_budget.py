@@ -207,6 +207,31 @@ class TestBoundaryInvariants:
         with pytest.raises(ebb.ByteBudgetError):
             ebb.sym("")
 
+    def test_integer_encoders_validate_unsigned_boundaries(self):
+        assert ebb.u32((1 << 32) - 1) == 8
+        assert ebb.u64((1 << 64) - 1) == 12
+
+        for encoder, invalid, code in (
+            (ebb.u32, -1, "E_U32_RANGE"),
+            (ebb.u32, 1 << 32, "E_U32_RANGE"),
+            (ebb.u32, True, "E_U32_TYPE"),
+            (ebb.u64, -1, "E_U64_RANGE"),
+            (ebb.u64, 1 << 64, "E_U64_RANGE"),
+            (ebb.u64, 1.0, "E_U64_TYPE"),
+        ):
+            with pytest.raises(ebb.ByteBudgetError) as exc:
+                encoder(invalid)
+            assert exc.value.code == code
+            assert str(exc.value).startswith(f"{code}: ")
+
+    def test_byte_budget_error_rejects_malformed_error_fields(self):
+        with pytest.raises(ValueError, match="error code must match"):
+            ebb.ByteBudgetError("invalid", "message")
+        with pytest.raises(TypeError, match="error message must be str"):
+            ebb.ByteBudgetError("E_TEST", None)
+        with pytest.raises(ValueError, match="error message must not be empty"):
+            ebb.ByteBudgetError("E_TEST", " ")
+
     def test_pad4_rejects_negative_lengths(self):
         with pytest.raises(ebb.ByteBudgetError):
             ebb.pad4(-1)

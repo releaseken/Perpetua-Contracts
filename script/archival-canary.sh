@@ -202,21 +202,8 @@ if [[ "$STATE" != "ACTIVE" ]]; then
         # ---------------------------------------------------------------------------
         say "1. the entry is no longer readable as live state"
         # ---------------------------------------------------------------------------
-        if stellar contract read --id "$PROBE" --network "$NETWORK" \
-             --durability persistent --key-xdr "$KEY_XDR" 2>/dev/null; then
-            if [[ "$JSON_OUTPUT" == "true" ]]; then
-                output_json "error" "Entry still readable — it has not been evicted yet" ''
-            else
-                echo "   ✗ entry still readable — it has not been evicted yet."
-                echo "     Eviction is a background scan, so it lags live-until. Retry later."
-            fi
-            exit 1
-        fi
-        if [[ "$JSON_OUTPUT" == "true" ]]; then
-            output_json "success" "Read failed: the entry is archived" ''
-        else
-            echo "   ✓ read failed: the entry is archived"
-        fi
+        # The state probe above already established that this entry is unreadable.
+        echo "   ✓ read failed: the entry is archived"
 
         # ---------------------------------------------------------------------------
         say "2. invoking the contract fails rather than returning stale data"

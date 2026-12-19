@@ -46,6 +46,19 @@ ggm = _load_module()
 
 
 class TestStripComments:
+    def test_empty_source_is_rejected(self):
+        with pytest.raises(ggm.ParseError, match="source cannot be empty"):
+            ggm.strip_comments("")
+
+    def test_non_string_source_is_rejected(self):
+        with pytest.raises(ggm.ParseError, match="source must be a string"):
+            ggm.strip_comments(b"fn main() {}")
+
+    def test_oversized_source_is_rejected(self):
+        source = "x" * (ggm.MAX_SOURCE_BYTES + 1)
+        with pytest.raises(ggm.ParseError, match="source exceeds"):
+            ggm.strip_comments(source)
+
     def test_line_comment_removed(self):
         assert ggm.strip_comments("let x = 1; // note").strip() == "let x = 1;"
 
@@ -111,6 +124,15 @@ fn caller(env: Env) -> Result<(), Error> {
     def test_public_function_is_found(self):
         src = "pub fn propose(env: Env) -> u32 {\n    1\n}\n"
         assert "1" in ggm.extract_function(src, "propose")
+
+    def test_malformed_function_name_is_rejected(self):
+        with pytest.raises(ggm.ParseError, match="invalid function name"):
+            ggm.extract_function(self.SOURCE, "bad-name")
+
+
+def test_helper_names_rejects_empty_source():
+    with pytest.raises(ggm.ParseError, match="source cannot be empty"):
+        ggm.helper_names("")
 
 
 # ---------------------------------------------------------------------------

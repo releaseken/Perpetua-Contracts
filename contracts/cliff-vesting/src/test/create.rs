@@ -1,6 +1,30 @@
 //! Tests for schedule creation and validation.
 
+use soroban_sdk::{testutils::Address as _, Address, Env, MuxedAddress, String};
+
+use crate::{token_transfer, CliffVesting, CliffVestingClient, Error};
+
 use super::common::{Harness, DAY, ONE, YEAR};
+
+const ZERO_ADDRESS: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+fn zero_address(env: &Env) -> Address {
+    Address::from_string(&String::from_str(env, ZERO_ADDRESS))
+}
+
+#[test]
+fn init_rejects_zero_role_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(CliffVesting, ());
+    let client = CliffVestingClient::new(&env, &contract_id);
+    let valid = Address::generate(&env);
+
+    assert_eq!(
+        client.try_init(&zero_address(&env), &valid, &valid, &valid),
+        Err(Ok(Error::InvalidRoleAddress))
+    );
+}
 
 #[test]
 fn create_simple_schedule_stores_state() {
@@ -65,6 +89,38 @@ fn create_rejects_zero_deposit() {
         &start,
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn create_rejects_zero_token_address() {
+    let h = Harness::new();
+    let start = h.now();
+    let result = h.client.try_create_schedule(
+        &h.creator,
+        &h.grantor,
+        &h.beneficiary,
+        &zero_address(&h.env),
+        &(YEAR as i128),
+        &start,
+        &(start + YEAR),
+        &start,
+    );
+    assert_eq!(result, Err(Ok(Error::InvalidRoleAddress)));
+}
+
+#[test]
+fn token_transfer_rejects_invalid_amount_before_external_call() {
+    let h = Harness::new();
+    assert_eq!(
+        token_transfer(
+            &h.env,
+            &h.token,
+            &h.grantor,
+            MuxedAddress::from(h.beneficiary.clone()),
+            &0,
+        ),
+        Err(Error::InvalidAmount)
+    );
 }
 
 #[test]

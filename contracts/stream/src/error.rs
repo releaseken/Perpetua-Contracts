@@ -162,6 +162,22 @@ pub enum Error {
     /// event (~512 bytes), so a larger batch would exceed event memory limits
     /// on heavy token contracts. Chunk the ids client-side.
     BatchSizeExceeded = 34,
+
+    // --- Input boundary validation ---
+    /// A caller-supplied timestamp is negative or otherwise out of the valid
+    /// range for the accrual clock (e.g. `now < 0`).
+    InvalidTimestamp = 35,
+    /// A caller-supplied duration is negative or exceeds the supported range.
+    InvalidDuration = 36,
+    /// A caller-supplied identifier (e.g. stream id) is empty or malformed.
+    EmptyIdentifier = 37,
+    /// A caller-supplied payload exceeds the maximum supported size.
+    PayloadTooLarge = 38,
+    /// A caller-supplied collection contains duplicate entries.
+    DuplicateEntry = 39,
+    /// A caller-supplied argument is malformed and cannot be decoded or
+    /// interpreted.
+    MalformedInput = 40,
 }
 
 impl Error {

@@ -141,3 +141,8 @@ mod pause_clock_fuzz;
 // Issue #458: unit and fuzz tests for event-sink pre-emission invariant guards
 // (check_withdrawn_invariants, check_cancelled_invariants).
 mod event_sink_invariants;
+
+// Issue #574: strict input boundary validation for accrual view entrypoints
+// (stream_time, duration, elapsed, cliff_reached) — boundary, empty, malformed
+// and duplicate inputs, deterministic error codes, and fail-fast behaviour.
+mod accrual_input_validation;

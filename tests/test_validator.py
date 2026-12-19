@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -248,6 +250,25 @@ class TestScriptFunctions:
         assert variants.get("NotInitialized") == 1
         assert variants.get("AlreadyInitialized") == 2
         assert variants.get("StreamNotFound") == 3
+
+    def test_validate_doc_alignment_extractors_reject_non_string_source(self):
+        mod = _import_script("validate-doc-alignment.py")
+        assert mod is not None
+        extractors = (
+            (mod.extract_contractimpl_pub_fns, []),
+            (mod.extract_error_variants, {}),
+            (mod.extract_constants, {}),
+        )
+
+        for extractor, empty_result in extractors:
+            assert extractor("") == empty_result
+            for source in (None, 42, b"source"):
+                with pytest.raises(
+                    TypeError,
+                    match=rf"{extractor.__name__}\(\) source must be a string, "
+                    rf"got {type(source).__name__}",
+                ):
+                    extractor(source)
 
     def test_count_rust_tests_count_in_file(self):
         mod = _import_script("count_rust_tests.py")

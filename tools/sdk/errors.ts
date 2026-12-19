@@ -219,3 +219,66 @@ export function diagnoseFailure(input: { contractErrorCode?: number; message?: s
 export function retryKey(contractId: string, method: string, args: readonly (string | number | bigint)[]): string {
   return [contractId, method, ...args.map((a) => String(a))].join("|");
 }
+
+/**
+ * Stable, deterministic error codes for input-boundary validation performed
+ * by the generated event decoders (`tools/sdk/generated/perpetua-events.ts`).
+ *
+ * These codes are part of the SDK's public surface: callers can branch on
+ * `PerpetuaEventValidationError.code` without parsing message text.
+ */
+export type EventValidationErrorCode =
+  | "EMPTY_IDENTIFIER"
+  | "MALFORMED_PAYLOAD"
+  | "OUT_OF_RANGE_QUANTITY"
+  | "OVERSIZED_PAYLOAD"
+  | "DUPLICATE_ENTRY";
+
+/** Mapping from validation error code to a stable, descriptive message. */
+const EVENT_VALIDATION_MESSAGES: Readonly<Record<EventValidationErrorCode, string>> = Object.freeze({
+  EMPTY_IDENTIFIER: "Empty identifier: a required identifier argument was empty or blank.",
+  MALFORMED_PAYLOAD: "Malformed payload: the supplied payload is not a valid event payload.",
+  OUT_OF_RANGE_QUANTITY: "Out-of-range quantity: a numeric quantity was zero, negative, or outside its allowed range.",
+  OVERSIZED_PAYLOAD: "Oversized payload: the supplied payload exceeds the maximum allowed length.",
+  DUPLICATE_ENTRY: "Duplicate entry: the same entry appears more than once in the input.",
+});
+
+/** Maximum number of entries accepted in a single event payload collection. */
+export const MAX_EVENT_ENTRIES = 256;
+
+/** Maximum accepted length (in characters) of a serialized event payload. */
+export const MAX_EVENT_PAYLOAD_LEN = 8192;
+
+/**
+ * Structured error thrown by event decoder boundary validation.
+ *
+ * Carries a deterministic `code` (see {@link EventValidationErrorCode}) plus
+ * the offending `field` so callers can surface precise diagnostics.
+ */
+export class PerpetuaEventValidationError extends Error {
+  readonly code: EventValidationErrorCode;
+  readonly field: string;
+
+  constructor(code: EventValidationErrorCode, field: string, detail?: string) {
+    const base = EVENT_VALIDATION_MESSAGES[code];
+    super(detail ? `${base} (field: ${field}; ${detail})` : `${base} (field: ${field})`);
+    this.name = "PerpetuaEventValidationError";
+    this.code = code;
+    this.field = field;
+  }
+}
+
+/** Human-readable message for a validation error code. */
+export function parseEventValidationError(code: EventValidationErrorCode): string {
+  return EVENT_VALIDATION_MESSAGES[code] ?? `Unknown event validation error (code ${code}).`;
+}
+
+/** Check whether a value is a known event validation error code. */
+export function isEventValidationErrorCode(code: unknown): code is EventValidationErrorCode {
+  return typeof code === "string" && Object.prototype.hasOwnProperty.call(EVENT_VALIDATION_MESSAGES, code);
+}
+
+/** Frozen snapshot of the validation code -> message table, for parity checks. */
+export function eventValidationErrorTable(): Readonly<Record<EventValidationErrorCode, string>> {
+  return EVENT_VALIDATION_MESSAGES;
+}

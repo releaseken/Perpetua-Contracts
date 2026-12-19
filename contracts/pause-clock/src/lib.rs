@@ -95,7 +95,16 @@ impl PauseClock {
     /// # Errors
     ///
     /// * [`Error::AlreadyInitialized`] — `init` has already been called.
+    /// * [`Error::InvalidNewAdmin`] — `admin` is the zero address or this contract.
+    /// * [`Error::InvalidStreamContract`] — `stream_contract` is the zero address
+    ///   or this contract.
     pub fn init(env: Env, admin: Address, stream_contract: Address) -> Result<(), Error> {
+        if storage::is_forbidden_admin(&env, &admin) {
+            return Err(Error::InvalidNewAdmin);
+        }
+        if storage::is_forbidden_admin(&env, &stream_contract) {
+            return Err(Error::InvalidStreamContract);
+        }
         if env.storage().instance().has(&DataKey::Config) {
             return Err(Error::AlreadyInitialized);
         }
@@ -130,6 +139,9 @@ impl PauseClock {
     /// * [`Error::AlreadyPaused`] — the global clock is already paused.
     /// * [`Error::Overflow`] — `cycle_count` overflowed `u64`.
     pub fn record_pause(env: Env, caller: Address) -> Result<(), Error> {
+        if storage::is_zero_address(&env, &caller) {
+            return Err(Error::CallerNotStreamContract);
+        }
         caller.require_auth();
         let mut config = storage::load_config(&env)?;
         if caller != config.stream_contract {
@@ -160,6 +172,9 @@ impl PauseClock {
     /// * [`Error::NotPaused`] — the global clock is not currently paused.
     /// * [`Error::Overflow`] — the accumulated `paused_total` overflowed `u64`.
     pub fn record_resume(env: Env, caller: Address) -> Result<(), Error> {
+        if storage::is_zero_address(&env, &caller) {
+            return Err(Error::CallerNotStreamContract);
+        }
         caller.require_auth();
         let mut config = storage::load_config(&env)?;
         if caller != config.stream_contract {
@@ -216,6 +231,9 @@ impl PauseClock {
         stream_id: u64,
         total: u64,
     ) -> Result<(), Error> {
+        if storage::is_zero_address(&env, &caller) {
+            return Err(Error::CallerNotStreamContract);
+        }
         caller.require_auth();
         let config = storage::load_config(&env)?;
         if caller != config.stream_contract {

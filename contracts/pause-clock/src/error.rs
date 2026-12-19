@@ -44,8 +44,8 @@ pub enum Error {
     CallerNotStreamContract = 4,
 
     // --- Admin rotation ---
-    /// The proposed new admin is the zero address or the contract itself;
-    /// installing either would permanently lock all admin-gated operations.
+    /// The admin address is the zero address or the contract itself; installing
+    /// either would permanently lock all admin-gated operations.
     InvalidNewAdmin = 5,
     /// `accept_admin` was called but no rotation proposal is pending.
     NoPendingAdmin = 6,
@@ -75,4 +75,91 @@ pub enum Error {
     InvalidStreamContract = 15,
     /// The two parallel vectors passed to `batch_settle` have different lengths.
     LengthMismatch = 14,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variant paired with its ABI-stable discriminant.
+    const ALL_VARIANTS: [(Error, u32); 15] = [
+        (Error::NotInitialized, 1),
+        (Error::AlreadyInitialized, 2),
+        (Error::Unauthorized, 3),
+        (Error::CallerNotStreamContract, 4),
+        (Error::InvalidNewAdmin, 5),
+        (Error::NoPendingAdmin, 6),
+        (Error::AlreadyPaused, 7),
+        (Error::NotPaused, 8),
+        (Error::StreamNotFound, 9),
+        (Error::Overflow, 10),
+        (Error::EmptyBatch, 11),
+        (Error::BatchTooLarge, 12),
+        (Error::DuplicateStreamId, 13),
+        (Error::LengthMismatch, 14),
+        (Error::InvalidStreamContract, 15),
+    ];
+
+    #[test]
+    fn discriminants_are_stable_and_unique() {
+        for (variant, expected) in ALL_VARIANTS.iter() {
+            assert_eq!(*variant as u32, *expected);
+        }
+        // No two variants may share a discriminant.
+        for (i, (a, _)) in ALL_VARIANTS.iter().enumerate() {
+            for (b, _) in ALL_VARIANTS.iter().skip(i + 1) {
+                assert_ne!(a as u32, b as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn discriminants_are_non_zero() {
+        // Zero is reserved by Soroban for success; no error may use it.
+        for (variant, _) in ALL_VARIANTS.iter() {
+            assert_ne!(*variant as u32, 0);
+        }
+    }
+
+    #[test]
+    fn copy_and_clone_preserve_variant() {
+        for (variant, _) in ALL_VARIANTS.iter() {
+            let copied = *variant;
+            let cloned = variant.clone();
+            assert_eq!(copied, *variant);
+            assert_eq!(cloned, *variant);
+        }
+    }
+
+    #[test]
+    fn equality_distinguishes_variants() {
+        assert_eq!(Error::NotInitialized, Error::NotInitialized);
+        assert_ne!(Error::NotInitialized, Error::AlreadyInitialized);
+        assert_ne!(Error::AlreadyPaused, Error::NotPaused);
+        assert_ne!(Error::LengthMismatch, Error::InvalidStreamContract);
+    }
+
+    #[test]
+    fn debug_formatting_is_non_empty() {
+        for (variant, _) in ALL_VARIANTS.iter() {
+            let rendered = format!("{:?}", variant);
+            assert!(!rendered.is_empty());
+        }
+    }
+
+    #[test]
+    fn boundary_discriminants_are_contiguous_except_appended_variant() {
+        // 1..=13 are contiguous; 14 (LengthMismatch) and 15
+        // (InvalidStreamContract) were appended without renumbering.
+        let mut seen: [bool; 16] = [false; 16];
+        for (variant, _) in ALL_VARIANTS.iter() {
+            let code = *variant as u32;
+            assert!(code >= 1 && code <= 15);
+            assert!(!seen[code as usize], "duplicate discriminant {}", code);
+            seen[code as usize] = true;
+        }
+        for code in 1..=15 {
+            assert!(seen[code], "missing discriminant {}", code);
+        }
+    }
 }

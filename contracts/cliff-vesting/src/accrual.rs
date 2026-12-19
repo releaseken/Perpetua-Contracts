@@ -124,3 +124,222 @@ pub fn liability(schedule: &VestingSchedule) -> Result<i128, Error> {
         .checked_sub(schedule.withdrawn)
         .ok_or(Error::Overflow)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schedule(
+        start_time: u64,
+        end_time: u64,
+        cliff_time: u64,
+        deposited: i128,
+    ) -> VestingSchedule {
+        VestingSchedule {
+            start_time,
+            end_time,
+            cliff_time,
+            deposited,
+            withdrawn: 0,
+            paused_at: None,
+            paused_total: 0,
+        }
+    }
+
+    #[test]
+    fn stream_time_uses_wall_clock_when_not_paused() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(stream_time(&s, 123), 123);
+    }
+
+    #[test]
+    fn stream_time_freezes_at_paused_at() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.paused_at = Some(140);
+        assert_eq!(stream_time(&s, 999), 140);
+    }
+
+    #[test]
+    fn stream_time_subtracts_paused_total() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.paused_at = Some(140);
+        s.paused_total = 30;
+        assert_eq!(stream_time(&s, 999), 110);
+    }
+
+    #[test]
+    fn stream_time_saturates_when_paused_total_exceeds_frozen_at() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.paused_at = Some(10);
+        s.paused_total = 50;
+        assert_eq!(stream_time(&s, 999), 0);
+    }
+
+    #[test]
+    fn duration_is_end_minus_start() {
+        let s = schedule(100, 250, 150, 1_000);
+        assert_eq!(duration(&s), 150);
+    }
+
+    #[test]
+    fn duration_zero_when_end_equals_start() {
+        let s = schedule(100, 100, 100, 1_000);
+        assert_eq!(duration(&s), 0);
+    }
+
+    #[test]
+    fn duration_saturates_when_end_before_start() {
+        let s = schedule(200, 100, 150, 1_000);
+        assert_eq!(duration(&s), 0);
+    }
+
+    #[test]
+    fn elapsed_before_start_is_zero() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(elapsed(&s, 50), 0);
+    }
+
+    #[test]
+    fn elapsed_at_start_is_zero() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(elapsed(&s, 100), 0);
+    }
+
+    #[test]
+    fn elapsed_midway() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(elapsed(&s, 150), 50);
+    }
+
+    #[test]
+    fn elapsed_clamps_at_duration() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(elapsed(&s, 500), 100);
+    }
+
+    #[test]
+    fn elapsed_respects_pause() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.paused_at = Some(140);
+        s.paused_total = 20;
+        // stream_time = 140 - 20 = 120; elapsed = 120 - 100 = 20
+        assert_eq!(elapsed(&s, 999), 20);
+    }
+
+    #[test]
+    fn cliff_not_reached_before_cliff() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert!(!cliff_reached(&s, 149));
+    }
+
+    #[test]
+    fn cliff_reached_exactly_at_cliff() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert!(cliff_reached(&s, 150));
+    }
+
+    #[test]
+    fn cliff_reached_after_cliff() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert!(cliff_reached(&s, 175));
+    }
+
+    #[test]
+    fn cliff_uses_schedule_clock_when_paused() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.paused_at = Some(140);
+        // Wall clock is past cliff, but schedule clock is frozen at 140.
+        assert!(!cliff_reached(&s, 999));
+    }
+
+    #[test]
+    fn vested_zero_before_cliff() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(vested(&s, 149).unwrap(), 0);
+    }
+
+    #[test]
+    fn vested_at_cliff_rounds_down() {
+        let s = schedule(100, 200, 150, 1_000);
+        // elapsed = 50, duration = 100 -> 500
+        assert_eq!(vested(&s, 150).unwrap(), 500);
+    }
+
+    #[test]
+    fn vested_at_maturity_returns_deposited() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(vested(&s, 200).unwrap(), 1_000);
+        assert_eq!(vested(&s, 999).unwrap(), 1_000);
+    }
+
+    #[test]
+    fn vested_zero_duration_returns_deposited() {
+        let s = schedule(100, 100, 100, 1_000);
+        assert_eq!(vested(&s, 100).unwrap(), 1_000);
+    }
+
+    #[test]
+    fn vested_truncates_toward_zero() {
+        let s = schedule(0, 3, 0, 10);
+        // elapsed = 1, duration = 3 -> 10 * 1 / 3 = 3
+        assert_eq!(vested(&s, 1).unwrap(), 3);
+    }
+
+    #[test]
+    fn vested_overflow_returns_overflow_error() {
+        let s = schedule(0, 10, 0, i128::MAX);
+        // deposited * elapsed overflows i128.
+        assert_eq!(vested(&s, 5), Err(Error::Overflow));
+    }
+
+    #[test]
+    fn withdrawable_subtracts_withdrawn() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.withdrawn = 200;
+        // vested at 150 = 500; withdrawable = 300
+        assert_eq!(withdrawable(&s, 150).unwrap(), 300);
+    }
+
+    #[test]
+    fn withdrawable_saturates_at_zero() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.withdrawn = 900;
+        assert_eq!(withdrawable(&s, 150).unwrap(), 0);
+    }
+
+    #[test]
+    fn refundable_is_deposited_minus_vested() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(refundable(&s, 150).unwrap(), 500);
+    }
+
+    #[test]
+    fn refundable_zero_at_maturity() {
+        let s = schedule(100, 200, 150, 1_000);
+        assert_eq!(refundable(&s, 200).unwrap(), 0);
+    }
+
+    #[test]
+    fn liability_is_deposited_minus_withdrawn() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.withdrawn = 250;
+        assert_eq!(liability(&s).unwrap(), 750);
+    }
+
+    #[test]
+    fn liability_overflow_when_withdrawn_exceeds_deposited() {
+        let mut s = schedule(100, 200, 150, 1_000);
+        s.withdrawn = 2_000;
+        assert_eq!(liability(&s), Err(Error::Overflow));
+    }
+
+    #[test]
+    fn conservation_identity_holds() {
+        let s = schedule(100, 200, 150, 1_000);
+        for now in [0u64, 100, 149, 150, 175, 200, 500] {
+            let v = vested(&s, now).unwrap();
+            let r = refundable(&s, now).unwrap();
+            assert_eq!(v + r, s.deposited);
+        }
+    }
+}
