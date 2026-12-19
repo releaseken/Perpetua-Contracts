@@ -514,3 +514,12 @@ Migrating from the pre-rewrite contract? See [docs/MIGRATION.md](docs/MIGRATION.
 
 <!-- handsoff-issue-642 -->
 - #642: feat(governance): enforce strict input boundary validation and structured errors in contracts/governance/src/lib.rs
+
+
+<!-- handsoff-issue-587 -->
+
+- #587: perf(archival-probe): optimize execution footprint and redundant allocations in contracts/archival-probe/src/lib.rs
+
+<!-- handsoff-issue-588 -->
+
+- #588: perf(pause-clock): optimize execution footprint and redundant allocations in contracts/pause-clock/src/lib.rs

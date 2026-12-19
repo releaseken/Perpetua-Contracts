@@ -167,3 +167,87 @@ impl DisputeError {
     /// Provides a stable alias without touching the discriminant table.
     pub const ArithmeticOverflow: DisputeError = DisputeError::Overflow;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variant paired with its ABI-stable discriminant.  The order here
+    /// mirrors the enum declaration so renumbering is caught immediately.
+    const ALL_VARIANTS: &[(DisputeError, u32)] = &[
+        (DisputeError::NotInitialized, 1),
+        (DisputeError::AlreadyInitialized, 2),
+        (DisputeError::Unauthorized, 3),
+        (DisputeError::NotArbiter, 4),
+        (DisputeError::ClaimantMismatch, 5),
+        (DisputeError::DuplicateStreamId, 6),
+        (DisputeError::EmptyBatch, 7),
+        (DisputeError::InvalidClaimAmount, 8),
+        (DisputeError::ClaimBeforeWindowOpen, 9),
+        (DisputeError::ClaimAfterWindowClose, 10),
+        (DisputeError::MalformedStreamId, 11),
+        (DisputeError::WindowNotOpen, 12),
+        (DisputeError::WindowClosed, 13),
+        (DisputeError::ClaimAlreadyExists, 14),
+        (DisputeError::ClaimNotFound, 15),
+        (DisputeError::WindowFinalised, 16),
+        (DisputeError::WindowAlreadyOpen, 17),
+        (DisputeError::StreamCallFailed, 18),
+        (DisputeError::StreamContractMissing, 19),
+        (DisputeError::BatchTooLarge, 20),
+        (DisputeError::Overflow, 21),
+        (DisputeError::TtlAlreadyMaximal, 22),
+    ];
+
+    #[test]
+    fn discriminants_are_abi_stable() {
+        for (variant, expected) in ALL_VARIANTS {
+            assert_eq!(*variant as u32, *expected);
+        }
+    }
+
+    #[test]
+    fn discriminants_are_contiguous_and_start_at_one() {
+        // Boundary: the first variant must be 1 (0 is reserved for success).
+        assert_eq!(ALL_VARIANTS.first().unwrap().1, 1);
+        // Boundary: the last variant must be the highest discriminant.
+        assert_eq!(ALL_VARIANTS.last().unwrap().1, 22);
+        for (i, (_, disc)) in ALL_VARIANTS.iter().enumerate() {
+            assert_eq!(*disc, (i as u32) + 1, "discriminant gap at index {i}");
+        }
+    }
+
+    #[test]
+    fn arithmetic_overflow_alias_matches_overflow() {
+        assert_eq!(DisputeError::ArithmeticOverflow, DisputeError::Overflow);
+        assert_eq!(DisputeError::ArithmeticOverflow as u32, 21);
+    }
+
+    #[test]
+    fn equality_and_ordering_are_consistent() {
+        // Happy path: identical variants compare equal.
+        assert_eq!(DisputeError::EmptyBatch, DisputeError::EmptyBatch);
+        // Negative path: distinct variants are not equal.
+        assert_ne!(DisputeError::EmptyBatch, DisputeError::BatchTooLarge);
+        // Ordering follows the discriminant table.
+        assert!(DisputeError::NotInitialized < DisputeError::TtlAlreadyMaximal);
+        assert!(DisputeError::Overflow > DisputeError::BatchTooLarge);
+    }
+
+    #[test]
+    fn copy_and_clone_preserve_variant() {
+        let original = DisputeError::ClaimNotFound;
+        let copied = original;
+        let cloned = original.clone();
+        assert_eq!(original, copied);
+        assert_eq!(original, cloned);
+    }
+
+    #[test]
+    fn debug_formatting_is_non_empty() {
+        for (variant, _) in ALL_VARIANTS {
+            let rendered = format!("{variant:?}");
+            assert!(!rendered.is_empty());
+        }
+    }
+}

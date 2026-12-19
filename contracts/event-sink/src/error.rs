@@ -135,6 +135,7 @@ impl SinkError {
     /// | `'B'`  | Authorization error |
     /// | `'C'`  | Payload validation error |
     /// | `'D'`  | Arithmetic / limits error |
+    /// | `'E'`  | Security error |
     pub const fn group(self) -> char {
         match self {
             SinkError::NotInitialized | SinkError::AlreadyInitialized => 'A',
