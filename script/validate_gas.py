@@ -101,8 +101,8 @@ def run_tests():
         return result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         return "ERROR: Tests timed out"
-    except Exception as e:
-        return f"ERROR: Failed to run tests: {e}"
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return f"ERROR: Failed to run tests ({type(e).__name__}): {e}"
 
 
 def main() -> int:
