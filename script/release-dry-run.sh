@@ -19,7 +19,7 @@
 #   script/release-dry-run.sh [OPTIONS]
 #
 # Options:
-#   --network <name>              Target network: testnet | mainnet | futurenet | standalone (default: testnet)
+#   --network <name>              Target network: testnet | mainnet | futurenet | standalone | local (default: testnet)
 #   --rpc-url <url>               Soroban RPC URL (defaults to network standard)
 #   --wasm <path>                 Path to compiled contract WASM (default: contracts/stream/target/wasm32v1-none/release/fluxora_stream.wasm)
 #   --contract-id <id>            Target contract ID (56-char C... strkey)
@@ -83,7 +83,7 @@ Usage: $0 [OPTIONS]
 Release dry-run and pre-flight validation before upgrade / deployment.
 
 Options:
-  --network <name>              Target network (testnet, mainnet, futurenet, standalone)
+  --network <name>              Target network (testnet, mainnet, futurenet, standalone, local)
   --rpc-url <url>               Soroban RPC URL (defaults to network standard)
   --wasm <path>                 Path to compiled contract WASM
   --contract-id <id>            Target contract ID (56-char C... strkey)
@@ -106,24 +106,31 @@ while [[ $# -gt 0 ]]; do
       NETWORK="$2"; shift 2 ;;
     --rpc-url)
       [[ $# -ge 2 ]] || { echo "ERROR: --rpc-url requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "RPC URL cannot be empty when --rpc-url is specified."
       RPC_URL="$2"; shift 2 ;;
     --wasm)
       [[ $# -ge 2 ]] || { echo "ERROR: --wasm requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "WASM path cannot be empty when --wasm is specified."
       WASM_PATH="$2"; shift 2 ;;
     --contract-id)
       [[ $# -ge 2 ]] || { echo "ERROR: --contract-id requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "Contract ID cannot be empty when --contract-id is specified."
       CONTRACT_ID="$2"; shift 2 ;;
     --source)
       [[ $# -ge 2 ]] || { echo "ERROR: --source requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "Source / deployer identity cannot be empty."
       SOURCE="$2"; shift 2 ;;
     --token)
       [[ $# -ge 2 ]] || { echo "ERROR: --token requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "Initialization token address cannot be empty when --token is specified."
       TOKEN="$2"; shift 2 ;;
     --admin)
       [[ $# -ge 2 ]] || { echo "ERROR: --admin requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "Initialization admin address cannot be empty when --admin is specified."
       ADMIN="$2"; shift 2 ;;
     --expected-checksum)
       [[ $# -ge 2 ]] || { echo "ERROR: --expected-checksum requires an argument" >&2; exit 2; }
+      [[ -n "$2" ]] || fail "Expected checksum cannot be empty when --expected-checksum is specified."
       EXPECTED_CHECKSUM="$2"; shift 2 ;;
     --confirm-write)
       CONFIRM_WRITE=true; shift ;;
@@ -147,6 +154,23 @@ if [[ -z "$RPC_URL" ]]; then
     *)          RPC_URL="https://soroban-${NETWORK}.stellar.org" ;;
   esac
 fi
+
+# ── Helper: Validate the RPC URL before any network access ────────────────────
+validate_rpc_url() {
+  local url="$1"
+  local authority
+  if [[ -z "$url" || ! "$url" =~ ^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
+    fail "RPC URL must be a non-empty HTTP(S) URL with a valid host."
+  fi
+  authority="${url#*://}"
+  authority="${authority%%/*}"
+  if [[ "$authority" =~ :([0-9]{1,5})$ ]]; then
+    local port="${BASH_REMATCH[1]}"
+    if (( 10#$port < 1 || 10#$port > 65535 )); then
+      fail "RPC URL port must be in the range [1, 65535]."
+    fi
+  fi
+}
 
 # ── Helper: Compute SHA-256 Checksum ──────────────────────────────────────────
 compute_sha256() {
@@ -205,11 +229,26 @@ fi
 if [[ ! "$NETWORK" =~ ^[a-zA-Z0-9_-]+$ ]]; then
   fail "Network identifier contains invalid characters: '$NETWORK'. Must match [a-zA-Z0-9_-]+."
 fi
+validate_rpc_url "$RPC_URL"
+if [[ -z "$SOURCE" || "$SOURCE" =~ ^[[:space:]]*$ ]]; then
+  fail "Source / deployer identity cannot be empty."
+fi
+if [[ -n "$EXPECTED_CHECKSUM" && ! "$EXPECTED_CHECKSUM" =~ ^[[:xdigit:]]{64}$ ]]; then
+  fail "Expected checksum must contain exactly 64 hexadecimal characters."
+fi
+if [[ -n "$CONTRACT_ID" ]]; then
+  validate_contract_id_format "$CONTRACT_ID"
+fi
+if [[ -n "$TOKEN" ]]; then
+  validate_contract_id_format "$TOKEN" "Initialization token address"
+fi
+if [[ -n "$ADMIN" ]]; then
+  validate_account_id_format "$ADMIN" "Initialization admin address"
+fi
 success "Network identifier format valid: $NETWORK"
 
 # 1.2 Target Contract ID validation (if specified)
 if [[ -n "$CONTRACT_ID" ]]; then
-  validate_contract_id_format "$CONTRACT_ID"
   success "Target Contract ID format valid: $CONTRACT_ID"
 else
   info "Target Contract ID not specified (deploying new contract instance)."
@@ -249,19 +288,14 @@ fi
 
 # 1.5 Initialization Inputs validation
 if [[ -n "$TOKEN" ]]; then
-  validate_contract_id_format "$TOKEN" "Initialization token address"
   success "Initialization token address format valid: $TOKEN"
 fi
 
 if [[ -n "$ADMIN" ]]; then
-  validate_account_id_format "$ADMIN" "Initialization admin address"
   success "Initialization admin address format valid: $ADMIN"
 fi
 
 # 1.6 Source / Deployer validation
-if [[ -z "$SOURCE" ]]; then
-  fail "Source / deployer identity cannot be empty."
-fi
 success "Source / deployer configured: $SOURCE"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -297,12 +331,13 @@ else
 
   # 2.1 RPC Connectivity & Latest Ledger check
   info "Checking RPC endpoint connectivity at '$RPC_URL'..."
-  RPC_RESPONSE=$(curl -s -m 10 -X POST "$RPC_URL" \
+  CURL_EXIT=0
+  RPC_RESPONSE=$(curl -fsS --connect-timeout 10 --max-time 15 -X POST "$RPC_URL" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}' 2>/dev/null || echo "")
+    -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}') || CURL_EXIT=$?
 
-  if [[ -z "$RPC_RESPONSE" ]]; then
-    fail "RPC endpoint '$RPC_URL' unreachable or connection timed out."
+  if [[ "$CURL_EXIT" -ne 0 || -z "$RPC_RESPONSE" ]]; then
+    fail "RPC endpoint '$RPC_URL' unreachable or returned HTTP error (curl exit $CURL_EXIT)."
   fi
 
   LEDGER_SEQ=$(echo "$RPC_RESPONSE" | python3 -c 'import sys,json; r=json.load(sys.stdin); print(r.get("result",{}).get("sequence",""))' 2>/dev/null || true)

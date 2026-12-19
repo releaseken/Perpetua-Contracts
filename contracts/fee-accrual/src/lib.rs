@@ -876,15 +876,15 @@ impl FeeAccrual {
     // -----------------------------------------------------------------------
 
     pub fn get_config(env: Env) -> Result<FeeConfig, FeeError> {
-        storage::load_config(&env)
+        storage::peek_config(&env)
     }
 
     pub fn get_stream_fee(env: Env, stream_id: u64) -> Option<StreamFeeRecord> {
-        storage::get_stream_fee(&env, stream_id)
+        storage::peek_stream_fee(&env, stream_id)
     }
 
     pub fn get_stream_fee_record(env: Env, stream_id: u64) -> Result<StreamFeeRecord, FeeError> {
-        storage::get_stream_fee(&env, stream_id).ok_or(FeeError::FeeRecordNotFound)
+        storage::peek_stream_fee(&env, stream_id).ok_or(FeeError::FeeRecordNotFound)
     }
 
     pub fn total_protocol_fees(env: Env) -> i128 {

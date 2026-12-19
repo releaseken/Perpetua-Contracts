@@ -102,3 +102,122 @@ fn pause_freezes_accrual() {
 
     h.assert_pool_exact();
 }
+
+#[test]
+fn create_rejects_invalid_deposit_before_authorization_or_storage_work() {
+    let h = Harness::new();
+    let start = h.now();
+    let result = h.client.try_create_position(
+        &h.sender,
+        &h.beneficiary,
+        &h.token,
+        &0,
+        &start,
+        &(start + 10),
+        &start,
+    );
+
+    assert_eq!(result.unwrap_err().unwrap(), crate::VaultError::InvalidDeposit);
+    assert_eq!(h.client.position_count(), 0);
+}
+
+#[test]
+fn withdraw_rejects_nonpositive_amount_before_loading_position() {
+    let h = Harness::new();
+
+    let result = h.client.try_withdraw(&999, &Some(0));
+
+    assert_eq!(result.unwrap_err().unwrap(), crate::VaultError::InvalidAmount);
+}
+
+#[test]
+fn create_position_rejects_each_invalid_time_and_rate_boundary() {
+    use crate::VaultError;
+
+    assert_eq!(
+        crate::TokenVault::validate_position_params(10, 5, 5, 5),
+        Err(VaultError::InvalidTimeRange)
+    );
+    assert_eq!(
+        crate::TokenVault::validate_position_params(10, 5, 15, 4),
+        Err(VaultError::InvalidCliff)
+    );
+    assert_eq!(
+        crate::TokenVault::validate_position_params(10, 5, 15, 16),
+        Err(VaultError::InvalidCliff)
+    );
+    assert_eq!(
+        crate::TokenVault::validate_position_params(9, 5, 15, 5),
+        Err(VaultError::DepositRateTooLow)
+    );
+    assert_eq!(
+        crate::TokenVault::validate_position_params(i128::MAX, 0, 2, 0),
+        Err(VaultError::Overflow)
+    );
+}
+
+#[test]
+fn init_rejects_zero_admin_before_checking_storage() {
+    let h = Harness::new();
+    let zero_admin = soroban_sdk::Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+
+    let result = h.client.try_init(&zero_admin);
+
+    assert_eq!(result.unwrap_err().unwrap(), crate::VaultError::InvalidAddress);
+}
+
+#[test]
+fn create_rejects_zero_addresses_before_authorization_or_state_changes() {
+    let h = Harness::new();
+    let zero = soroban_sdk::Address::from_string(&soroban_sdk::String::from_str(
+        &h.env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+    let start = h.now();
+
+    let invalid_sender = h.client.try_create_position(
+        &zero,
+        &h.beneficiary,
+        &h.token,
+        &10,
+        &start,
+        &(start + 10),
+        &start,
+    );
+    let invalid_beneficiary = h.client.try_create_position(
+        &h.sender,
+        &zero,
+        &h.token,
+        &10,
+        &start,
+        &(start + 10),
+        &start,
+    );
+    let invalid_token = h.client.try_create_position(
+        &h.sender,
+        &h.beneficiary,
+        &zero,
+        &10,
+        &start,
+        &(start + 10),
+        &start,
+    );
+
+    assert_eq!(invalid_sender.unwrap_err().unwrap(), crate::VaultError::InvalidAddress);
+    assert_eq!(invalid_beneficiary.unwrap_err().unwrap(), crate::VaultError::InvalidAddress);
+    assert_eq!(invalid_token.unwrap_err().unwrap(), crate::VaultError::InvalidAddress);
+    assert_eq!(h.client.position_count(), 0);
+}
+
+#[test]
+fn token_transfer_rejects_nonpositive_amount_before_invocation() {
+    let h = Harness::new();
+    let to = soroban_sdk::MuxedAddress::from(h.beneficiary.clone());
+
+    let result = crate::token_transfer(&h.env, &h.token, &h.sender, to, &0);
+
+    assert_eq!(result, Err(crate::VaultError::InvalidAmount));
+}

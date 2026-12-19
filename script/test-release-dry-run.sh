@@ -105,6 +105,38 @@ check "Network identifier with illegal characters is rejected" \
   1 "Network identifier contains invalid characters" \
   --local-only --network "testnet;rm -rf" --wasm "$MOCK_WASM"
 
+check "Custom network identifiers remain supported with an RPC URL" \
+  0 "DRY-RUN SUCCESSFUL" \
+  --local-only --network "customnet" --rpc-url "http://localhost:8000/soroban/rpc" --wasm "$MOCK_WASM"
+
+check "Malformed RPC URLs are rejected before network access" \
+  1 "RPC URL must be a non-empty HTTP\(S\) URL" \
+  --local-only --rpc-url "https://" --wasm "$MOCK_WASM"
+
+check "RPC URLs with out-of-range ports are rejected" \
+  1 "RPC URL port must be in the range" \
+  --local-only --rpc-url "https://rpc.example.org:70000" --wasm "$MOCK_WASM"
+
+check "An explicitly empty RPC URL is rejected" \
+  1 "RPC URL cannot be empty" \
+  --local-only --rpc-url "" --wasm "$MOCK_WASM"
+
+check "An explicitly empty source is rejected" \
+  1 "Source / deployer identity cannot be empty" \
+  --local-only --source "" --wasm "$MOCK_WASM"
+
+check "An explicitly empty contract ID is rejected" \
+  1 "Contract ID cannot be empty" \
+  --local-only --contract-id "" --wasm "$MOCK_WASM"
+
+check "An explicitly empty token address is rejected" \
+  1 "Initialization token address cannot be empty" \
+  --local-only --token "" --wasm "$MOCK_WASM"
+
+check "An explicitly empty admin address is rejected" \
+  1 "Initialization admin address cannot be empty" \
+  --local-only --admin "" --wasm "$MOCK_WASM"
+
 # ── 3. Local Validation: Contract Identifier Boundaries ────────────────────────
 check "Contract ID: 55 chars (too short) is rejected" \
   1 "Contract ID length must be exactly 56 characters" \
@@ -142,6 +174,14 @@ check "Oversized WASM (> 128 KiB) is rejected" \
 check "Checksum mismatch is rejected" \
   1 "Artifact checksum mismatch" \
   --local-only --wasm "$MOCK_WASM" --expected-checksum "0000000000000000000000000000000000000000000000000000000000000000"
+
+check "Malformed checksum is rejected" \
+  1 "Expected checksum must contain exactly 64 hexadecimal characters" \
+  --local-only --wasm "$MOCK_WASM" --expected-checksum "not-a-checksum"
+
+check "An explicitly empty checksum is rejected" \
+  1 "Expected checksum cannot be empty" \
+  --local-only --wasm "$MOCK_WASM" --expected-checksum ""
 
 # ── 5. Local Validation: Initialization Inputs ─────────────────────────────────
 check "Token address with invalid length is rejected" \

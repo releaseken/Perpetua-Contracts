@@ -55,4 +55,6 @@ pub enum VaultError {
     // --- Arithmetic guard ---
     /// Checked arithmetic overflowed in an unexpected path.
     ArithmeticOverflow = 17,
+    /// An address is the zero Stellar account address.
+    InvalidAddress = 18,
 }
