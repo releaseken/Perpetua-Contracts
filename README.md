@@ -505,3 +505,9 @@ Migrating from the pre-rewrite contract? See [docs/MIGRATION.md](docs/MIGRATION.
 
 <!-- handsoff-issue-8 -->
 - #8: [Stream State] Discrepancy between StreamStatus::Cancelled vs StreamStatus::Depleted state transitions
+
+<!-- handsoff-issue-589 -->
+- #589: perf(abi-drift-check): optimize execution footprint and redundant allocations in script/abi-drift-check.py
+
+<!-- handsoff-issue-590 -->
+- #590: perf(validate-doc-alignment): optimize execution footprint and redundant allocations in script/validate-doc-alignment.py
