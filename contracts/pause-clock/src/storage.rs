@@ -160,3 +160,67 @@ pub fn is_zero_address(env: &Env, addr: &Address) -> bool {
 pub fn is_forbidden_admin(env: &Env, addr: &Address) -> bool {
     is_zero_address(env, addr) || *addr == env.current_contract_address()
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn load_config_fails_before_save_and_succeeds_after() {
+        let env = Env::default();
+        let contract_id = env.register(crate::PauseClock, ());
+        let admin = Address::generate(&env);
+        let stream_contract = Address::generate(&env);
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(load_config(&env), Err(Error::NotInitialized));
+
+            let cfg = ClockConfig {
+                admin: admin.clone(),
+                stream_contract: stream_contract.clone(),
+                paused: false,
+                pause_started_at: 0,
+                global_paused_total: 0,
+            };
+            save_config(&env, &cfg);
+            assert_eq!(load_config(&env), Ok(cfg));
+        });
+    }
+
+    #[test]
+    fn stream_total_roundtrip_and_existence_check() {
+        let env = Env::default();
+        let contract_id = env.register(crate::PauseClock, ());
+
+        env.as_contract(&contract_id, || {
+            assert!(!stream_total_exists(&env, 42));
+            assert_eq!(peek_stream_total(&env, 42), 0);
+
+            save_stream_total(&env, 42, 120);
+            assert!(stream_total_exists(&env, 42));
+            assert_eq!(peek_stream_total(&env, 42), 120);
+            assert_eq!(load_stream_total(&env, 42), 120);
+        });
+    }
+
+    #[test]
+    fn forbidden_admin_detects_zero_and_self_addresses() {
+        let env = Env::default();
+        let contract_id = env.register(crate::PauseClock, ());
+
+        env.as_contract(&contract_id, || {
+            let zero = Address::from_string(&soroban_sdk::String::from_str(
+                &env,
+                "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+            ));
+            let normal = Address::generate(&env);
+
+            assert!(is_zero_address(&env, &zero));
+            assert!(is_forbidden_admin(&env, &zero));
+            assert!(is_forbidden_admin(&env, &contract_id));
+            assert!(!is_forbidden_admin(&env, &normal));
+        });
+    }
+}
