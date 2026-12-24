@@ -17,12 +17,23 @@
 //! | `RoleUpdated`            | `role_updated`           |
 //! | `AdminTransferProposed`  | `admin_transfer_proposed`|
 //! | `AdminTransferred`       | `admin_transferred`      |
+//!
+//! # Integrator sequence
+//!
+//! Contract entry points must validate authorization and schedule/accounting
+//! invariants, apply the state change, and then invoke the matching emission
+//! helper with the resulting schedule snapshot. Helpers only publish ABI
+//! events; they do not enforce permissions or validate business rules.
 
 use soroban_sdk::{contractevent, symbol_short, Address, Env, Symbol};
 
 use crate::types::{ScheduleStatus, VestingSchedule};
 
-/// A new vesting schedule was created.
+/// Payload emitted after a new vesting schedule is stored.
+///
+/// The topics identify the schedule, grantor, and beneficiary. The data fields
+/// snapshot its token, deposit, and Unix-second schedule boundaries, including
+/// the cliff that gates withdrawals.
 #[contractevent]
 pub struct ScheduleCreated {
     #[topic]
@@ -38,7 +49,10 @@ pub struct ScheduleCreated {
     pub cliff_time: u64,
 }
 
-/// The beneficiary claimed tokens.
+/// Payload emitted after a beneficiary withdrawal.
+///
+/// `amount` is the payout for this withdrawal; `withdrawn`, `deposited`, and
+/// `status` are the corresponding schedule values supplied by the caller.
 #[contractevent]
 pub struct Withdrawn {
     #[topic]
@@ -51,7 +65,10 @@ pub struct Withdrawn {
     pub status: ScheduleStatus,
 }
 
-/// The grantor revoked an active schedule.
+/// Payload emitted after an active schedule is revoked.
+///
+/// The payload identifies the schedule parties and records the refund, vested
+/// amount at revocation, cumulative withdrawals, and schedule end time.
 #[contractevent]
 pub struct Revoked {
     #[topic]
@@ -66,7 +83,7 @@ pub struct Revoked {
     pub end_time: u64,
 }
 
-/// A schedule was paused.
+/// Payload emitted when a schedule is paused; `paused_at` is Unix seconds.
 #[contractevent]
 pub struct SchedulePaused {
     #[topic]
@@ -74,7 +91,10 @@ pub struct SchedulePaused {
     pub paused_at: u64,
 }
 
-/// A schedule was resumed.
+/// Payload emitted when a schedule is resumed.
+///
+/// `paused_duration` is the duration of this pause and `paused_total` is the
+/// cumulative paused duration reported by the caller, both in seconds.
 #[contractevent]
 pub struct ScheduleResumed {
     #[topic]
@@ -83,7 +103,7 @@ pub struct ScheduleResumed {
     pub paused_total: u64,
 }
 
-/// A schedule entry's TTL was extended.
+/// Payload emitted after a schedule entry's TTL was extended.
 #[contractevent]
 pub struct TtlExtended {
     #[topic]
@@ -91,7 +111,7 @@ pub struct TtlExtended {
     pub extended_to_ledgers: u32,
 }
 
-/// A contract-level role was updated (issue #403).
+/// Payload emitted after a contract-level role was updated (issue #403).
 #[contractevent]
 pub struct RoleUpdated {
     /// Short symbol identifying which role was updated: "admin", "creator",
@@ -102,7 +122,7 @@ pub struct RoleUpdated {
     pub new_holder: Address,
 }
 
-/// Two-step admin rotation: a successor was nominated.
+/// Payload emitted when a successor is nominated in the two-step admin flow.
 #[contractevent]
 pub struct AdminTransferProposed {
     #[topic]
@@ -111,7 +131,7 @@ pub struct AdminTransferProposed {
     pub pending: Address,
 }
 
-/// Two-step admin rotation: the successor accepted and took over.
+/// Payload emitted after the nominated successor accepts the admin role.
 #[contractevent]
 pub struct AdminTransferred {
     #[topic]
@@ -124,6 +144,13 @@ pub struct AdminTransferred {
 // Emission helpers
 // ---------------------------------------------------------------------------
 
+/// Publish the schedule details after a successful creation.
+///
+/// `schedule_id` must be the identifier assigned to `s`, and `s` must contain
+/// the validated schedule snapshot that was saved by the calling contract
+/// entry point. This helper does not check creator authorization, schedule
+/// bounds, or storage state. It publishes `schedule_created` and returns no
+/// payload. A host failure during publication aborts the transaction.
 pub fn schedule_created(env: &Env, schedule_id: u64, s: &VestingSchedule) {
     ScheduleCreated {
         schedule_id,
@@ -138,6 +165,13 @@ pub fn schedule_created(env: &Env, schedule_id: u64, s: &VestingSchedule) {
     .publish(env);
 }
 
+/// Publish a beneficiary withdrawal and the resulting schedule snapshot.
+///
+/// Call after the withdrawal has passed authorization, cliff/availability, and
+/// token-transfer checks, with `s` reflecting the resulting stored schedule.
+/// `amount` is the positive amount paid by this operation. This helper performs
+/// none of those checks itself; it publishes `withdrawn` and returns no
+/// payload. A host failure during publication aborts the transaction.
 pub fn withdrawn(env: &Env, schedule_id: u64, s: &VestingSchedule, amount: i128) {
     Withdrawn {
         schedule_id,
@@ -150,6 +184,15 @@ pub fn withdrawn(env: &Env, schedule_id: u64, s: &VestingSchedule, amount: i128)
     .publish(env);
 }
 
+/// Publish the results of revoking a schedule.
+///
+/// Call after revocation authorization and state/accounting checks have
+/// succeeded. `s` is the schedule snapshot used for the event,
+/// `refunded` is the amount returned to the grantor, and `vested_at_revoke`
+/// is the vested amount calculated at revocation. This helper does not
+/// authorize the revoker or validate the amounts; it publishes `revoked` and
+/// returns no payload. A host failure during publication aborts the
+/// transaction.
 pub fn revoked(env: &Env, schedule_id: u64, s: &VestingSchedule, refunded: i128, vested_at_revoke: i128) {
     Revoked {
         schedule_id,
@@ -163,6 +206,13 @@ pub fn revoked(env: &Env, schedule_id: u64, s: &VestingSchedule, refunded: i128,
     .publish(env);
 }
 
+/// Publish the instant a schedule was paused.
+///
+/// Call after the caller has passed pauser authorization and the schedule has
+/// transitioned to its paused state. `paused_at` is the pause timestamp in
+/// Unix seconds. This helper does not validate authorization or state; it
+/// publishes `schedule_paused` and returns no payload. A host failure during
+/// publication aborts the transaction.
 pub fn schedule_paused(env: &Env, schedule_id: u64, paused_at: u64) {
     SchedulePaused {
         schedule_id,
@@ -171,6 +221,11 @@ pub fn schedule_paused(env: &Env, schedule_id: u64, paused_at: u64) {
     .publish(env);
 }
 
+/// Publish the duration and cumulative total for a resumed schedule.
+///
+/// Call after the authorized resume operation has updated the schedule.
+/// Both duration values are in seconds. This helper does not validate the
+/// transition or perform authorization and returns no payload.
 pub fn schedule_resumed(
     env: &Env,
     schedule_id: u64,
@@ -185,6 +240,10 @@ pub fn schedule_resumed(
     .publish(env);
 }
 
+/// Publish the ledger target after extending a schedule entry's TTL.
+///
+/// Call after the storage entry has been extended; this helper does not modify
+/// storage or validate the identifier. It returns no payload.
 pub fn ttl_extended(env: &Env, schedule_id: u64, extended_to_ledgers: u32) {
     TtlExtended {
         schedule_id,
@@ -193,6 +252,11 @@ pub fn ttl_extended(env: &Env, schedule_id: u64, extended_to_ledgers: u32) {
     .publish(env);
 }
 
+/// Publish a role change after it has been authorized and applied.
+///
+/// `role` is the short role symbol and `new_holder` is the resulting address.
+/// This helper does not authorize or validate the role change and returns no
+/// payload.
 pub fn role_updated(env: &Env, role: &str, new_holder: Address) {
     RoleUpdated {
         role: symbol_short!(role),

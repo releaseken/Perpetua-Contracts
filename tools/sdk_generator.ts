@@ -113,7 +113,8 @@ function toInterface(eventName: string, eventSpec: { topics: Array<{ name: strin
     .map((field) => `    ${field.name}: ${tsType(field.type)};`)
     .join("\n");
 
-  return `export interface ${eventName}Event {
+  return `/** Typed topic and data payload for the \`${eventName}\` contract event. */
+export interface ${eventName}Event {
   name: "${eventName}";
   topics: {
 ${topicFields || "    [key: string]: unknown;"}
@@ -145,7 +146,9 @@ const wasmCandidates = [
   path.resolve(repoRoot, "contracts/stream/target/wasm32v1-none/release/stream.wasm"),
 ];
 
+/** Data value shapes accepted from Soroban RPC event responses. */
 export type RpcEventValue = string | Record<string, unknown> | unknown[] | { type: string; value?: unknown };
+/** Topic value shapes accepted from Soroban RPC event responses. */
 export type RpcTopicValue = string | number | bigint | boolean | null | { type: string; value?: unknown };
 
 const EVENT_SPECS = ${JSON.stringify(eventSpecs, null, 2)} as const;
@@ -200,6 +203,31 @@ function decodeFromAbi(name: string, topics: RpcTopicValue[], value: RpcEventVal
   };
 }
 
+/**
+ * Decode a raw event using the contract specification when available, with
+ * the checked-in ABI mapping as a fallback.
+ *
+ * Supply either an event object from RPC or an event name with its topics and
+ * value. Unknown/missing event names and events that cannot be mapped return
+ * undefined; malformed specification parsing falls back to the ABI mapping.
+ * Decoding only interprets event data: RPC results remain untrusted and this
+ * function does not verify transaction success, authorization, or state.
+ *
+ * @param eventOrName RPC-shaped event data, or the event name for the
+ *   positional overload.
+ * @param maybeTopics Topics when eventOrName is a string; otherwise ignored.
+ * @param maybeValue Event value when eventOrName is a string; otherwise
+ *   ignored.
+ * @returns The matching typed event, or undefined if it is not recognized.
+ *
+ * @example
+ * \`\`\`typescript
+ * const event = await parsePerpetuaEvent("StreamCreated", topics, value);
+ * if (event?.name === "StreamCreated") {
+ *   console.log(event.data.deposited);
+ * }
+ * \`\`\`
+ */
 export async function parsePerpetuaEvent(
   eventOrName: string | { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue },
   maybeTopics?: RpcTopicValue[],
@@ -230,7 +258,18 @@ export async function parsePerpetuaEvent(
 }
 
 ${eventSpecs.map(({ name, topics, data }) => {
-  return `export function decode${name}Event(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): ${name}Event | undefined {
+  return `/**
+ * Decode an RPC event as \`${name}\` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * \`undefined\`. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be \`undefined\`.
+ * @returns The typed \`${name}\` payload, or \`undefined\` for no match.
+ */
+export function decode${name}Event(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): ${name}Event | undefined {
   if (!event) {
     return undefined;
   }
@@ -253,8 +292,10 @@ ${eventSpecs.map(({ name, topics, data }) => {
 `;
 }).join("\n")}
 
+/** Union of all event payload types described by the checked-in stream ABI. */
 ${union}
 
+/** ABI event names supported by the generated stream-event decoders. */
 export const PERPETUA_EVENT_NAMES = EVENT_NAMES;
 `;
 
