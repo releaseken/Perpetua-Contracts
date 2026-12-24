@@ -523,3 +523,11 @@ Migrating from the pre-rewrite contract? See [docs/MIGRATION.md](docs/MIGRATION.
 <!-- handsoff-issue-590 -->
 
 - #590: perf(validate-doc-alignment): optimize execution footprint and redundant allocations in script/validate-doc-alignment.py
+
+<!-- handsoff-issue-587 -->
+
+- #587: perf(archival-probe): optimize execution footprint and redundant allocations in contracts/archival-probe/src/lib.rs
+
+<!-- handsoff-issue-588 -->
+
+- #588: perf(pause-clock): optimize execution footprint and redundant allocations in contracts/pause-clock/src/lib.rs

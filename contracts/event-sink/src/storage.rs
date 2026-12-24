@@ -180,3 +180,114 @@ pub fn is_zero_address(env: &Env, addr: &Address) -> bool {
 pub fn is_forbidden_admin(env: &Env, addr: &Address) -> bool {
     is_zero_address(env, addr) || *addr == env.current_contract_address()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
+
+    fn sample_config(env: &Env) -> SinkConfig {
+        SinkConfig {
+            admin: Address::generate(env),
+            max_batch_size: 10,
+            paused: false,
+        }
+    }
+
+    #[test]
+    fn extend_instance_pins_ttl_to_max() {
+        let env = Env::default();
+        extend_instance(&env);
+        let max_ttl = env.storage().max_ttl();
+        assert_eq!(env.storage().instance().get_ttl(), max_ttl);
+    }
+
+    #[test]
+    fn load_config_returns_not_initialized_when_absent() {
+        let env = Env::default();
+        let err = load_config(&env).unwrap_err();
+        assert_eq!(err, SinkError::NotInitialized);
+    }
+
+    #[test]
+    fn save_and_load_config_round_trip() {
+        let env = Env::default();
+        let config = sample_config(&env);
+        save_config(&env, &config);
+        let loaded = load_config(&env).unwrap();
+        assert_eq!(loaded, config);
+    }
+
+    #[test]
+    fn save_config_overwrites_previous_value() {
+        let env = Env::default();
+        let first = sample_config(&env);
+        save_config(&env, &first);
+        let mut second = sample_config(&env);
+        second.max_batch_size = 42;
+        save_config(&env, &second);
+        assert_eq!(load_config(&env).unwrap(), second);
+    }
+
+    #[test]
+    fn entry_count_defaults_to_zero() {
+        let env = Env::default();
+        assert_eq!(entry_count(&env), 0);
+    }
+
+    #[test]
+    fn allocate_entry_id_increments_and_returns_previous() {
+        let env = Env::default();
+        assert_eq!(allocate_entry_id(&env).unwrap(), 0);
+        assert_eq!(entry_count(&env), 1);
+        assert_eq!(allocate_entry_id(&env).unwrap(), 1);
+        assert_eq!(entry_count(&env), 2);
+    }
+
+    #[test]
+    fn allocate_entry_id_overflow_returns_error_and_preserves_count() {
+        let env = Env::default();
+        env.storage().instance().set(&DataKey::EntryCount, &u64::MAX);
+        let err = allocate_entry_id(&env).unwrap_err();
+        assert_eq!(err, SinkError::EntryCountOverflow);
+        assert_eq!(entry_count(&env), u64::MAX);
+    }
+
+    #[test]
+    fn emitter_registration_lifecycle() {
+        let env = Env::default();
+        let emitter = Address::generate(&env);
+        assert!(!is_registered_emitter(&env, &emitter));
+        register_emitter(&env, &emitter);
+        assert!(is_registered_emitter(&env, &emitter));
+        deregister_emitter(&env, &emitter);
+        assert!(!is_registered_emitter(&env, &emitter));
+    }
+
+    #[test]
+    fn executing_flag_set_and_clear() {
+        let env = Env::default();
+        assert!(!is_executing(&env));
+        set_executing(&env);
+        assert!(is_executing(&env));
+        clear_executing(&env);
+        assert!(!is_executing(&env));
+    }
+
+    #[test]
+    fn zero_and_forbidden_admin_guards() {
+        let env = Env::default();
+        let zero = Address::from_string(&soroban_sdk::String::from_str(
+            &env,
+            "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+        ));
+        assert!(is_zero_address(&env, &zero));
+        assert!(is_forbidden_admin(&env, &zero));
+        let other = Address::generate(&env);
+        assert!(!is_zero_address(&env, &other));
+        assert!(!is_forbidden_admin(&env, &other));
+        let contract = env.current_contract_address();
+        assert!(is_forbidden_admin(&env, &contract));
+    }
+}
