@@ -246,7 +246,7 @@ impl CliffVesting {
             &deposit,
         )?;
 
-        storage::save_schedule(&env, schedule_id, &schedule);
+        storage::save_schedule(&env, schedule_id, &schedule)?;
         storage::extend_instance(&env);
 
         events::schedule_created(&env, schedule_id, &schedule);
@@ -341,7 +341,7 @@ impl CliffVesting {
                 MuxedAddress::from(env.current_contract_address()),
                 &deposit,
             )?;
-            storage::save_schedule(&env, schedule_id, &schedule);
+            storage::save_schedule(&env, schedule_id, &schedule)?;
             events::schedule_created(&env, schedule_id, &schedule);
             ids.push_back(schedule_id);
         }
@@ -461,7 +461,7 @@ impl CliffVesting {
 
             if payout == 0 {
                 // No tokens to move; still bump TTL so the entry stays alive.
-                storage::extend_schedule(&env, schedule_id, &schedule);
+                storage::extend_schedule(&env, schedule_id, &schedule)?;
             } else {
                 Self::apply_withdrawal(&env, schedule_id, &mut schedule, payout)?;
             }
@@ -522,7 +522,7 @@ impl CliffVesting {
         schedule.paused_at = None;
         schedule.status = ScheduleStatus::Revoked;
 
-        storage::save_schedule(&env, schedule_id, &schedule);
+        storage::save_schedule(&env, schedule_id, &schedule)?;
         storage::extend_instance(&env);
 
         if refund > 0 {
@@ -569,7 +569,7 @@ impl CliffVesting {
         let now = env.ledger().timestamp();
         schedule.paused_at = Some(now);
         schedule.status = ScheduleStatus::Paused;
-        storage::save_schedule(&env, schedule_id, &schedule);
+        storage::save_schedule(&env, schedule_id, &schedule)?;
         storage::extend_instance(&env);
 
         events::schedule_paused(&env, schedule_id, now);
@@ -608,7 +608,7 @@ impl CliffVesting {
             .ok_or(Error::Overflow)?;
         schedule.paused_at = None;
         schedule.status = ScheduleStatus::Active;
-        storage::save_schedule(&env, schedule_id, &schedule);
+        storage::save_schedule(&env, schedule_id, &schedule)?;
         storage::extend_instance(&env);
 
         events::schedule_resumed(&env, schedule_id, paused_duration, schedule.paused_total);
@@ -628,7 +628,7 @@ impl CliffVesting {
         // load_schedule bumps the TTL and returns an error if not found.
         let schedule = storage::load_schedule(&env, schedule_id)?;
         storage::extend_instance(&env);
-        let target = storage::ttl_target_ledgers(&env, &schedule);
+        let target = storage::ttl_target_ledgers(&env, &schedule)?;
         events::ttl_extended(&env, schedule_id, target);
         Ok(())
     }
@@ -916,7 +916,7 @@ impl CliffVesting {
         let token = schedule.token.clone();
         let beneficiary = schedule.beneficiary.clone();
 
-        storage::save_schedule(env, schedule_id, schedule);
+        storage::save_schedule(env, schedule_id, schedule)?;
 
         token_transfer(
             env,
