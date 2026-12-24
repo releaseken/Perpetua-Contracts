@@ -7,6 +7,7 @@ mod settle;
 mod archival;
 mod fuzz;
 mod validation;
+mod error;
 </｜｜DSML｜｜ parameter>
 </｜｜DSML｜｜ invoke>
 </｜｜DSML｜｜ calls>

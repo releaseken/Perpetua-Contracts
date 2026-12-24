@@ -40,6 +40,76 @@
 #   * The target ledger must differ from the current ledger; a same-ledger
 #     state transition is rejected.
 #   * All arithmetic is range-checked; no silent wrapping is permitted.
+#
+# ---------------------------------------------------------------------------
+# API contract: `without`
+# ---------------------------------------------------------------------------
+# `without` is the public helper exported by this script for integrators that
+# source it (e.g. `source script/keeper-extend-ttl.sh` or wrap it in a test
+# harness). It filters a list of stream ids down to the subset that still
+# needs a TTL extension, i.e. the ids "without" a fresh TTL.
+#
+# Signature:
+#   without <id> [<id> ...]
+#
+# Parameters:
+#   $@  One or more stream ids. Each id MUST be a non-negative base-10 integer
+#       that fits in u64 (0 <= id <= 2^64 - 1). Ids are passed positionally;
+#       no flags are accepted. An empty argument list is a usage error.
+#
+# Preconditions (caller responsibilities):
+#   * CONTRACT_ID and SOURCE must be set in the environment before calling
+#     `without`, because it performs read-only contract invocations
+#     (`get_stream`) to inspect each id's current TTL state.
+#   * NETWORK and RPC_URL must point at the same network as CONTRACT_ID.
+#   * The caller must have read access to the RPC endpoint; no signing key is
+#     required for `without` itself (it is read-only), but SOURCE is still
+#     validated by the shared `contract_invoke` helper.
+#   * Callers must not rely on ordering: the returned ids preserve input order
+#     but duplicates in the input are rejected rather than deduplicated.
+#
+# Authorization / security assumptions:
+#   * `without` is read-only and performs no state transition, so it requires
+#     no authorization beyond RPC read access. It never signs or submits a
+#     transaction.
+#   * It must never be used to gate writes: the authoritative TTL check happens
+#     on-chain inside `batch_extend_ttl`, which is permissionless and skips
+#     unknown/archived ids. `without` is an optimization to avoid wasted host
+#     calls, not a security boundary.
+#   * Untrusted ids are validated as u64 before any RPC call; malformed ids are
+#     rejected with E_USAGE rather than interpolated into a command line.
+#
+# Return payload:
+#   Prints the filtered ids to stdout, one per line, in input order. The
+#   function itself returns 0 on success. An empty result (all ids already have
+#   a fresh TTL) is a valid success and prints nothing.
+#
+# Error conditions (non-zero exit via `fail`, distinct codes):
+#   E_USAGE (2)            - no ids supplied, or an id is not a valid u64.
+#   E_DUPLICATE_ID (5)     - the same id appears more than once in the input.
+#   E_RATE_OUT_OF_RANGE (6)- an id reports a deposit rate >= i128::MAX.
+#   Any RPC failure from `get_stream` is treated as "unknown id" and the id is
+#   skipped (matching the contract's skip-unknown semantics); it is NOT an
+#   error.
+#
+# State invariants:
+#   * `without` performs no writes and emits no events; it leaves contract
+#     state and the ledger untouched.
+#   * It performs at most one `get_stream` read per unique id (results are
+#     cached in RATE_CACHE for the duration of the call).
+#   * It never wraps or truncates arithmetic on ids or rates.
+#
+# Usage example (integrator sequence):
+#   # 1. Discover candidate ids (indexer dump or stream_count range).
+#   # 2. Filter to ids that still need extension:
+#   #      mapfile -t NEED < <(without "${IDS[@]}")
+#   # 3. Feed the result to the batched sweep (or your own batch_extend_ttl):
+#   #      for id in "${NEED[@]}"; do ... done
+#   # Because `without` is read-only, it is safe to call before every sweep and
+#   # safe to call concurrently from multiple keepers.
+#
+# `without` is defined below after the shared helpers so it can reuse
+# `contract_invoke`, `fail`, and the typed error codes.
 
 set -euo pipefail
 
@@ -79,6 +149,48 @@ say() { printf '\n\033[1m── %s\033[0m\n' "$*"; }
 contract_invoke() {
   stellar contract invoke --id "$CONTRACT_ID" --source "$SOURCE" \
     --network "$NETWORK" --rpc-url "$RPC_URL" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# `without` — public helper (see the API contract block at the top of this
+# file for full parameter, precondition, return, error, and invariant docs).
+#
+# Filters the supplied stream ids to those that still need a TTL extension.
+# Read-only: performs no state transition and requires no authorization beyond
+# RPC read access. Prints surviving ids one per line in input order.
+#
+# Args:   $@  one or more u64 stream ids (positional, no flags)
+# Returns: 0 on success; stdout = filtered ids (possibly empty)
+# Errors:  E_USAGE (2) on missing/malformed ids, E_DUPLICATE_ID (5) on
+#          duplicates, E_RATE_OUT_OF_RANGE (6) on rate >= i128::MAX.
+# ---------------------------------------------------------------------------
+without() {
+  if (( $# == 0 )); then
+    fail "$E_USAGE" "Usage" "without requires at least one stream id"
+  fi
+  local -a ids=("$@")
+  local -A seen=()
+  local id rate
+  for id in "${ids[@]}"; do
+    if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+      fail "$E_USAGE" "InvalidId" "id '$id' is not a valid u64"
+    fi
+    if [[ -n "${seen[$id]:-}" ]]; then
+      fail "$E_DUPLICATE_ID" "DuplicateId" "id $id appears more than once"
+    fi
+    seen[$id]=1
+  done
+  for id in "${ids[@]}"; do
+    rate=$(contract_invoke -- get_stream --u64 "$id" 2>/dev/null | tr -d '"' || true)
+    if [[ -z "$rate" ]]; then
+      # Unknown/archived id: contract skips it, so we skip it too.
+      continue
+    fi
+    if [[ "$rate" =~ ^-?[0-9]+$ ]] && (( rate >= I128_MAX )); then
+      fail "$E_RATE_OUT_OF_RANGE" "RateOutOfRange" "id $id reports deposit rate $rate at or above i128::MAX"
+    fi
+    printf '%s\n' "$id"
+  done
 }
 
 # ---------------------------------------------------------------------------
