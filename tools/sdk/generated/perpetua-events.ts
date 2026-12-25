@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Spec } from "@stellar/stellar-sdk/contract";
 
+/** Typed topic and data payload for the `DelegateGranted` contract event. */
 export interface DelegateGrantedEvent {
   name: "DelegateGranted";
   topics: {
@@ -16,6 +17,7 @@ export interface DelegateGrantedEvent {
   };
 }
 
+/** Typed topic and data payload for the `DelegateRevoked` contract event. */
 export interface DelegateRevokedEvent {
   name: "DelegateRevoked";
   topics: {
@@ -28,6 +30,7 @@ export interface DelegateRevokedEvent {
   };
 }
 
+/** Typed topic and data payload for the `Cancelled` contract event. */
 export interface CancelledEvent {
   name: "Cancelled";
   topics: {
@@ -43,6 +46,7 @@ export interface CancelledEvent {
   };
 }
 
+/** Typed topic and data payload for the `Paused` contract event. */
 export interface PausedEvent {
   name: "Paused";
   topics: {
@@ -55,6 +59,7 @@ export interface PausedEvent {
   };
 }
 
+/** Typed topic and data payload for the `RecipientTransferred` contract event. */
 export interface RecipientTransferredEvent {
   name: "RecipientTransferred";
   topics: {
@@ -67,6 +72,7 @@ export interface RecipientTransferredEvent {
   };
 }
 
+/** Typed topic and data payload for the `Resumed` contract event. */
 export interface ResumedEvent {
   name: "Resumed";
   topics: {
@@ -79,6 +85,7 @@ export interface ResumedEvent {
   };
 }
 
+/** Typed topic and data payload for the `StreamCreated` contract event. */
 export interface StreamCreatedEvent {
   name: "StreamCreated";
   topics: {
@@ -98,6 +105,7 @@ export interface StreamCreatedEvent {
   };
 }
 
+/** Typed topic and data payload for the `ToppedUp` contract event. */
 export interface ToppedUpEvent {
   name: "ToppedUp";
   topics: {
@@ -111,6 +119,7 @@ export interface ToppedUpEvent {
   };
 }
 
+/** Typed topic and data payload for the `TtlExtended` contract event. */
 export interface TtlExtendedEvent {
   name: "TtlExtended";
   topics: {
@@ -121,6 +130,7 @@ export interface TtlExtendedEvent {
   };
 }
 
+/** Typed topic and data payload for the `Withdrawn` contract event. */
 export interface WithdrawnEvent {
   name: "Withdrawn";
   topics: {
@@ -143,7 +153,9 @@ const wasmCandidates = [
   path.resolve(repoRoot, "contracts/stream/target/wasm32v1-none/release/stream.wasm"),
 ];
 
+/** Data value shapes accepted from Soroban RPC event responses. */
 export type RpcEventValue = string | Record<string, unknown> | unknown[] | { type: string; value?: unknown };
+/** Topic value shapes accepted from Soroban RPC event responses. */
 export type RpcTopicValue = string | number | bigint | boolean | null | { type: string; value?: unknown };
 
 const EVENT_SPECS = [
@@ -763,6 +775,17 @@ export async function parsePerpetuaEvent(
   return decoded as PerpetuaEvent | undefined;
 }
 
+/**
+ * Decode an RPC event as `DelegateGranted` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `DelegateGranted` payload, or undefined for no match.
+ */
 export function decodeDelegateGrantedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): DelegateGrantedEvent | undefined {
   if (!event) {
     return undefined;
@@ -788,6 +811,17 @@ export function decodeDelegateGrantedEvent(event: { name?: string; topics?: RpcT
   } as DelegateGrantedEvent;
 }
 
+/**
+ * Decode an RPC event as `DelegateRevoked` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `DelegateRevoked` payload, or undefined for no match.
+ */
 export function decodeDelegateRevokedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): DelegateRevokedEvent | undefined {
   if (!event) {
     return undefined;
@@ -813,6 +847,17 @@ export function decodeDelegateRevokedEvent(event: { name?: string; topics?: RpcT
   } as DelegateRevokedEvent;
 }
 
+/**
+ * Decode an RPC event as `Cancelled` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `Cancelled` payload, or undefined for no match.
+ */
 export function decodeCancelledEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): CancelledEvent | undefined {
   if (!event) {
     return undefined;
@@ -838,6 +883,17 @@ export function decodeCancelledEvent(event: { name?: string; topics?: RpcTopicVa
   } as CancelledEvent;
 }
 
+/**
+ * Decode an RPC event as `Paused` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `Paused` payload, or undefined for no match.
+ */
 export function decodePausedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): PausedEvent | undefined {
   if (!event) {
     return undefined;
@@ -859,6 +915,17 @@ export function decodePausedEvent(event: { name?: string; topics?: RpcTopicValue
   } as PausedEvent;
 }
 
+/**
+ * Decode an RPC event as `RecipientTransferred` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `RecipientTransferred` payload, or undefined for no match.
+ */
 export function decodeRecipientTransferredEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): RecipientTransferredEvent | undefined {
   if (!event) {
     return undefined;
@@ -880,6 +947,17 @@ export function decodeRecipientTransferredEvent(event: { name?: string; topics?:
   } as RecipientTransferredEvent;
 }
 
+/**
+ * Decode an RPC event as `Resumed` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `Resumed` payload, or undefined for no match.
+ */
 export function decodeResumedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): ResumedEvent | undefined {
   if (!event) {
     return undefined;
@@ -901,6 +979,17 @@ export function decodeResumedEvent(event: { name?: string; topics?: RpcTopicValu
   } as ResumedEvent;
 }
 
+/**
+ * Decode an RPC event as `StreamCreated` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `StreamCreated` payload, or undefined for no match.
+ */
 export function decodeStreamCreatedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): StreamCreatedEvent | undefined {
   if (!event) {
     return undefined;
@@ -922,6 +1011,17 @@ export function decodeStreamCreatedEvent(event: { name?: string; topics?: RpcTop
   } as StreamCreatedEvent;
 }
 
+/**
+ * Decode an RPC event as `ToppedUp` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `ToppedUp` payload, or undefined for no match.
+ */
 export function decodeToppedUpEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): ToppedUpEvent | undefined {
   if (!event) {
     return undefined;
@@ -943,6 +1043,17 @@ export function decodeToppedUpEvent(event: { name?: string; topics?: RpcTopicVal
   } as ToppedUpEvent;
 }
 
+/**
+ * Decode an RPC event as `TtlExtended` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `TtlExtended` payload, or undefined for no match.
+ */
 export function decodeTtlExtendedEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): TtlExtendedEvent | undefined {
   if (!event) {
     return undefined;
@@ -964,6 +1075,17 @@ export function decodeTtlExtendedEvent(event: { name?: string; topics?: RpcTopic
   } as TtlExtendedEvent;
 }
 
+/**
+ * Decode an RPC event as `Withdrawn` using the checked-in ABI field layout.
+ *
+ * The event name may be omitted when the caller already knows this decoder is
+ * appropriate. A missing event or a different explicit name returns
+ * undefined. This is a shape decoder only; it does not authenticate the RPC
+ * response or validate contract authorization/state.
+ *
+ * @param event RPC event topics and data/value; may be undefined.
+ * @returns The typed `Withdrawn` payload, or undefined for no match.
+ */
 export function decodeWithdrawnEvent(event: { name?: string; topics?: RpcTopicValue[]; data?: RpcEventValue; value?: RpcEventValue } | undefined): WithdrawnEvent | undefined {
   if (!event) {
     return undefined;
@@ -986,6 +1108,8 @@ export function decodeWithdrawnEvent(event: { name?: string; topics?: RpcTopicVa
 }
 
 
+/** Union of all event payload types described by the checked-in stream ABI. */
 export type PerpetuaEvent = DelegateGrantedEvent | DelegateRevokedEvent | CancelledEvent | PausedEvent | RecipientTransferredEvent | ResumedEvent | StreamCreatedEvent | ToppedUpEvent | TtlExtendedEvent | WithdrawnEvent;
 
+/** ABI event names supported by the generated stream-event decoders. */
 export const PERPETUA_EVENT_NAMES = EVENT_NAMES;
